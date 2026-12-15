@@ -4,6 +4,7 @@ import qt
 import slicer
 import vtk
 
+from OpenLIFULib.ellipsoid_display import ellipsoid_mesh, remove_spot_model, spot_model
 from OpenLIFULib.overlay_sampling import MAX_POINTS, distribute_points, ellipsoid_fill
 from OpenLIFULib.registered_overlay import check_grid, node_grid
 from OpenLIFULib.targets import batch_target_updates, get_target_candidates
@@ -91,12 +92,12 @@ def append_targets(session, points, region):
 
 
 class OverlayPreview:
-    """Preview points as one temporary model, never as target fiducials."""
+    """Keep the estimate separate from native target fiducials."""
 
     def __init__(self, parent, viewer, planning):
         self.planning = planning
         self.viewer = viewer
-        self.model = None
+        self.model = self.highlight = None
         self.points = None
         self.observers = []
         self.box = qt.QGroupBox("Auto-distribute targets from overlay")
@@ -193,10 +194,11 @@ class OverlayPreview:
         self.overlap.setToolTip("Grid step = full diameter × (1 − overlap). Extra points close gaps off the grid.")
         self.overlap.valueChanged.connect(self.settings_changed)
         spacing.addWidget(self.overlap)
-        self.show_spot = qt.QCheckBox("Show selected spot")
-        self.show_spot.setChecked(True)
-        self.show_spot.toggled.connect(self.update_shape)
-        spacing.addWidget(self.show_spot)
+        self.show_all = qt.QCheckBox("Show all ellipsoids")
+        self.show_all.setChecked(True)
+        self.show_all.setToolTip("Uncheck to isolate the yellow selected spot.")
+        self.show_all.toggled.connect(self.update_visibility)
+        spacing.addWidget(self.show_all)
         spacing.addStretch(1)
         note = qt.QLabel("Phantom estimate only. The 2×155 kHz field is unverified.")
         note.setWordWrap(True)
@@ -229,7 +231,7 @@ class OverlayPreview:
             text = (f"{count} {noun}  ·  {count - extra} on grid + {extra} to fill gaps\n"
                     f"R/A/S step {pitch} mm. Covers all selected voxel centres geometrically.")
         else:
-            text = "Green markers show geometric centres only. No field coverage estimate."
+            text = "Manual count. Ellipsoids use the entered dimensions without a coverage check."
         if not phantom:
             text += " Preview only. Batch placement requires a marked phantom session."
         self.status.setText(text)
@@ -248,26 +250,24 @@ class OverlayPreview:
             obj.RemoveObserver(tag)
         self.observers.clear()
         self.timer.stop()
-        self.points = self.markers = None
+        self.points = None
         half = " × ".join(f"{r:g}" for r in self.diameters() / 2)
         self.half_lengths.setText(f"Full diameters above. Half-lengths (X/Y/Z)   {half} mm")
-        self.options.setVisible(self.auto.checked)
+        self.overlap.setEnabled(self.auto.checked)
         self.count.setVisible(not self.auto.checked)
         self.actions.hide()
         self.status.setText("Preview to calculate the count from the selected mask and estimated spot."
                             if self.auto.checked else "Manual count distributes centres by mask volume.")
-        model, self.model = self.model, None
-        if model and model.GetScene() and not slicer.mrmlScene.IsClosing():
-            display = model.GetDisplayNode()
-            slicer.mrmlScene.RemoveNode(model)
-            if display and display.GetScene():
-                slicer.mrmlScene.RemoveNode(display)
+        model, highlight = self.model, self.highlight
+        self.model = self.highlight = None
+        remove_spot_model(highlight)
+        remove_spot_model(model)
 
     def node_removed(self, node):
         if node in self.viewer.overlay_nodes or node == self.viewer.draft_node:
             self.clear()
             self.box.hide()
-        elif self.model and node == self.model:
+        elif node in (self.model, self.highlight):
             self.clear()
 
     def generate(self, checked=False):
@@ -280,7 +280,9 @@ class OverlayPreview:
                         check.setChecked(True)
                 self.viewer.restore_review_pair()
                 self.points, extra = self.proposal()
-                self.draw()
+                mesh = ellipsoid_mesh(self.points, self.diameters())
+                self.model = spot_model("Phantom spot preview", mesh)
+                self.update_visibility()
                 for node in (*self.viewer.overlay_nodes, self.viewer.draft_node):
                     tag = node.AddObserver(vtk.vtkCommand.ModifiedEvent, self.clear)
                     self.observers.append((node, tag))
@@ -336,56 +338,18 @@ class OverlayPreview:
             message += " Save the session to keep them."
         self.status.setText(message)
 
+    def update_visibility(self, *args):
+        if self.model:
+            self.model.SetDisplayVisibility(self.show_all.checked)
+
     def jump(self, index):
-        if self.points is not None and 1 <= index <= len(self.points):
-            self.update_shape()
-            slicer.vtkMRMLSliceNode.JumpAllSlices(slicer.mrmlScene, *self.points[index - 1])
-
-    def update_shape(self, *args):
-        """Show one estimated ellipsoid at the indexed centre without adding a scene target."""
-        if self.points is None or not self.model:
+        if self.points is None or not 1 <= index <= len(self.points):
             return
-        if not self.auto.checked or not self.show_spot.checked:
-            self.model.SetAndObservePolyData(self.markers)
-            return
-        transform = vtk.vtkTransform()
-        transform.Translate(*self.points[self.index.value - 1])
-        transform.Scale(*self.diameters())
-        sphere = vtk.vtkSphereSource()
-        sphere.SetRadius(0.5)
-        sphere.SetThetaResolution(48)
-        sphere.SetPhiResolution(33)
-        shape = vtk.vtkTransformPolyDataFilter()
-        shape.SetTransform(transform)
-        shape.SetInputConnection(sphere.GetOutputPort())
-        combined = vtk.vtkAppendPolyData()
-        combined.AddInputData(self.markers)
-        combined.AddInputConnection(shape.GetOutputPort())
-        combined.Update()
-        self.model.SetAndObservePolyData(combined.GetOutput())
-
-    def draw(self):
-        """Use a single non-pickable model so even a one-point preview stays out of fitting."""
-        centres = vtk.vtkPoints()
-        for point in self.points:
-            centres.InsertNextPoint(*point)
-        data = vtk.vtkPolyData()
-        data.SetPoints(centres)
-        sphere = vtk.vtkSphereSource()
-        sphere.SetRadius(0.65 if self.auto.checked else 1.25)
-        glyphs = vtk.vtkGlyph3D()
-        glyphs.SetInputData(data)
-        glyphs.SetSourceConnection(sphere.GetOutputPort())
-        glyphs.ScalingOff()
-        glyphs.Update()
-        self.model = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "Overlay preview")
-        self.model.SetSaveWithScene(False)
-        self.model.SetSelectable(False)
-        self.markers = glyphs.GetOutput()
-        self.model.SetAndObservePolyData(self.markers)
-        self.model.CreateDefaultDisplayNodes()
-        display = self.model.GetDisplayNode()
-        display.SetSaveWithScene(False)
-        display.SetColor(0.4, 1.0, 0.3)
-        display.SetVisibility2D(True)
-        display.SetSliceIntersectionThickness(2)
+        point = self.points[index - 1]
+        # Only the highlight needs rebuilding during navigation.
+        mesh = ellipsoid_mesh([point], self.diameters())
+        if self.highlight is None:
+            self.highlight = spot_model("Selected phantom spot", mesh, highlight=True)
+        else:
+            self.highlight.SetAndObservePolyData(mesh)
+        slicer.vtkMRMLSliceNode.JumpAllSlices(slicer.mrmlScene, *point)
