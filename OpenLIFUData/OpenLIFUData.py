@@ -1223,6 +1223,8 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
             self.logic.load_transducer_from_file(filepath)
 
     def setup_registered_overlay(self):
+        from OpenLIFULib.target_shapes import TargetShapes
+
         self.overlay_nodes = ()
         box = qt.QGroupBox("Registered MR / CT")
         form = qt.QFormLayout(box)
@@ -1282,6 +1284,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.reference_button = qt.QPushButton("Overlap diagram")
         self.reference_button.clicked.connect(self.show_overlap_reference)
         self.session_bar.addWidget(self.reference_button)
+        self.target_shapes = TargetShapes(self.session_bar)
         self.logic.review_widget = self
         self.reset_overlay_controls()
 
@@ -1332,6 +1335,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
                 control.setVisible(folder is not None)
             self.restore_review_pair()
             self.session_bar.show()
+            self.target_shapes.restore(session, self.logic.getParameterNode().loaded_session.target_nodes)
         except Exception:
             self.reset_overlay_controls()
             slicer.mrmlScene.RemoveNode(ct)
@@ -1365,6 +1369,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
             slicer.vtkMRMLSliceNode.JumpAllSlices(slicer.mrmlScene, *center)
 
     def reset_overlay_controls(self):
+        self.target_shapes.clear()
         self.session_pair = False
         self.session_bar.hide()
         self.session_center.setEnabled(False)
@@ -1715,6 +1720,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
 
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
+        self.target_shapes.clear()
         self.removeObservers()
 
     def enter(self) -> None:
@@ -1775,6 +1781,8 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
     @vtk.calldata_type(vtk.VTK_OBJECT)
     def onNodeRemoved(self, caller, event, node : slicer.vtkMRMLNode) -> None:
 
+        if hasattr(self, "target_shapes"):
+            self.target_shapes.node_removed(node)
         # If the volume of the active session was removed, the session becomes invalid.
         if node.IsA('vtkMRMLVolumeNode'):
             self.logic.validate_session()
@@ -1992,6 +2000,9 @@ class OpenLIFUDataLogic(ScriptedLoadableModuleLogic):
             # TODO: I think instead of getting all 1-point fiducial nodes as targets, we should attribute-tag targets with
             # the session ID, and have a tool that adds and retrieves targets by session ID similar to what we do for virtual fit results
             session_openlifu = session.update_underlying_openlifu_session(targets)
+            viewer = getattr(self, "review_widget", None)
+            if viewer and viewer.session_pair:
+                viewer.target_shapes.write(session_openlifu, targets)
             parameter_node.loaded_session = session # remember to write the updated session into the parameter node
             return session_openlifu
 

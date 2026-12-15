@@ -18,6 +18,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/session_load_cache.py
   OpenLIFULib/transducer.py
   OpenLIFULib/targets.py
+  OpenLIFULib/target_shapes.py
   OpenLIFULib/simulation.py
   OpenLIFULib/solution.py
   OpenLIFULib/algorithm_input_widget.py
