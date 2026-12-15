@@ -213,7 +213,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         self.ui.newTargetButton.clicked.connect(self.onNewTargetClicked)
         self.ui.removeTargetButton.clicked.connect(self.onremoveTargetClicked)
         self.overlay_preview = OverlayPreview(
-            self.ui.permissionsWidget1, slicer.util.getModuleWidget("OpenLIFUData"))
+            self.ui.permissionsWidget1, slicer.util.getModuleWidget("OpenLIFUData"), self)
         self.ui.lockButton.clicked.connect(self.onLockClicked)
         self.ui.approveButton.clicked.connect(self.onApproveClicked)
         self.ui.virtualfitButton.clicked.connect(self.onRunAutoFitClicked)
