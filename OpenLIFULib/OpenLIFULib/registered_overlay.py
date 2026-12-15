@@ -123,3 +123,53 @@ def load_draft_segments(folder, mr):
     except Exception:
         slicer.mrmlScene.RemoveNode(node)
         raise
+
+
+def overlap_reference(parent):
+    """Illustrate idealized overlap in a separate dialog with no scene or device links."""
+    import qt
+
+    dialog = qt.QDialog(parent)
+    dialog.setWindowTitle("FWHM size reference")
+    layout = qt.QVBoxLayout(dialog)
+    layout.addWidget(qt.QLabel("Single 155 kHz reference at 50 mm focus"))
+    layout.addWidget(qt.QLabel("Axial 34 mm   /   Transverse 8 mm   /   Idealized ellipsoids"))
+    scene = qt.QGraphicsScene(dialog)
+    scene.setSceneRect(0, 0, 420, 198)
+    view = qt.QGraphicsView(scene)
+    view.setFixedSize(430, 208)
+    view.setBackgroundBrush(qt.QBrush(qt.QColor("#122133")))
+    layout.addWidget(view)
+    label = qt.QLabel()
+    layout.addWidget(label)
+    slider = qt.QSlider(qt.Qt.Horizontal)
+    slider.setObjectName("referenceOverlap")
+    slider.setRange(0, 100)
+    layout.addWidget(slider)
+    note = qt.QLabel("Overlap is measured along one transverse diameter. The shaded shapes "
+                     "are a scale illustration only. They do not predict the dual-array field, "
+                     "exposure, or coverage in this phantom.")
+    note.setWordWrap(True)
+    note.setFixedWidth(420)
+    layout.addWidget(note)
+    layout.addWidget(qt.QLabel("Openwater ER-00015 Rev A, Table 3"))
+    close = qt.QPushButton("Close")
+    close.clicked.connect(dialog.close)
+    layout.addWidget(close)
+
+    def draw(percent):
+        scene.clear()
+        # Uniform scale in both directions. Keep the two FWHM diameters fixed.
+        width, height = 340, 80
+        offset = (1 - percent / 100) * height / 2
+        for side, color in ((-1, "#48cae4"), (1, "#ffb35b")):
+            pen = qt.QPen(qt.QColor(color))
+            pen.setWidth(2)
+            fill = qt.QColor(color)
+            fill.setAlpha(105)
+            scene.addEllipse(40, 59 + side * offset, width, height, pen, qt.QBrush(fill))
+        label.setText(f"Linear overlap   {percent}%   (FWHM stays at half maximum)")
+
+    slider.valueChanged.connect(draw)
+    slider.setValue(60)
+    return dialog
