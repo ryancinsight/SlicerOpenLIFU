@@ -1243,10 +1243,53 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.overlay_status = qt.QLabel("Select two registered NIfTI volumes on the same grid.")
         self.overlay_status.setWordWrap(True)
         form.addRow(self.overlay_status)
+        self.draft_box = qt.QGroupBox("Draft contours - review only")
+        draft_layout = qt.QVBoxLayout(self.draft_box)
+        self.draft_checks = [qt.QCheckBox("Original contour (orange)"),
+                             qt.QCheckBox("Expanded outline (cyan)")]
+        for checkbox in self.draft_checks:
+            draft_layout.addWidget(checkbox)
+            checkbox.toggled.connect(self.show_draft_segments)
+        self.draft_center = qt.QPushButton("Go to contour")
+        self.draft_center.clicked.connect(self.center_draft)
+        draft_layout.addWidget(self.draft_center)
+        form.addRow(self.draft_box)
         self.ui.volumesCollapsibleButton.layout().insertWidget(0, box)
         self.reset_overlay_controls()
 
+    @display_errors
+    def show_draft_segments(self, checked=False):
+        from OpenLIFULib.registered_overlay import load_draft_segments
+
+        if not self.overlay_nodes or not self.draft_folder:
+            return
+        if checked and self.draft_node is None:
+            try:
+                self.draft_node, self.draft_ids = load_draft_segments(
+                    self.draft_folder, self.overlay_nodes[0])
+            except Exception:
+                for checkbox in self.draft_checks:
+                    checkbox.setChecked(False)
+                raise
+        if self.draft_node is not None:
+            display = self.draft_node.GetDisplayNode()
+            for checkbox, sid in zip(self.draft_checks, self.draft_ids):
+                display.SetSegmentVisibility(sid, checkbox.checked)
+        self.draft_center.setEnabled(any(c.checked for c in self.draft_checks))
+
+    def center_draft(self, checked=False):
+        if self.draft_node is not None:
+            center = self.draft_node.GetSegmentCenterRAS(self.draft_ids[0])
+            slicer.vtkMRMLSliceNode.JumpAllSlices(slicer.mrmlScene, *center)
+
     def reset_overlay_controls(self):
+        self.draft_folder = None
+        self.draft_node = None
+        self.draft_ids = ()
+        self.draft_box.hide()
+        self.draft_center.setEnabled(False)
+        for checkbox in self.draft_checks:
+            checkbox.setChecked(False)
         self.overlay_nodes = ()
         self.overlay_load.setEnabled(True)
         self.overlay_clear.setEnabled(False)
@@ -1265,7 +1308,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
 
     @display_errors
     def load_registered_pair(self, checked=False):
-        from OpenLIFULib.registered_overlay import load_pair
+        from OpenLIFULib.registered_overlay import load_pair, review_mask_folder
         from OpenLIFULib.session_load_cache import batch_table_updates
 
         if self.logic.getParameterNode().loaded_session is not None:
@@ -1277,8 +1320,11 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
             raise ValueError("Select a different volume for each modality.")
         db = get_cur_db()
         records = [db.get_volume_info(self.logic.subject.id, vid) for vid in ids]
+        folder = review_mask_folder(records[0]["data_abspath"])
         with batch_table_updates():
             self.overlay_nodes = load_pair(records, assign_openlifu_metadata_to_volume_node)
+        self.draft_folder = folder
+        self.draft_box.setVisible(folder is not None)
         self.overlay_load.setEnabled(False)
         self.overlay_clear.setEnabled(True)
         self.overlay_opacity.setEnabled(True)
@@ -1299,6 +1345,8 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         )
 
     def unload_registered_pair(self, checked=False):
+        if self.draft_node is not None and self.draft_node.GetScene():
+            slicer.mrmlScene.RemoveNode(self.draft_node)
         for node in self.overlay_nodes:
             if node.GetScene():
                 slicer.mrmlScene.RemoveNode(node)
@@ -1624,6 +1672,9 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
                 self.logic.on_transducer_affiliated_folder_about_to_be_removed(folder_transducer_id)
         else:
             removed_node = shNode.GetItemDataNode(removedItemID)
+            # Individual segments are hierarchy entries without their own MRML node.
+            if removed_node is None:
+                return
             
             if removed_node.IsA('vtkMRMLTransformNode'):
                 self.logic.on_transducer_affiliated_node_about_to_be_removed(removed_node.GetID(),['transform_node'])
