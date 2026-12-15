@@ -1279,8 +1279,21 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.session_center = qt.QPushButton("Go to contour")
         self.session_center.clicked.connect(self.center_draft)
         self.session_bar.addWidget(self.session_center)
+        self.reference_button = qt.QPushButton("Overlap diagram")
+        self.reference_button.clicked.connect(self.show_overlap_reference)
+        self.session_bar.addWidget(self.reference_button)
         self.logic.review_widget = self
         self.reset_overlay_controls()
+
+    @display_errors
+    def show_overlap_reference(self, checked=False):
+        from OpenLIFULib.registered_overlay import overlap_reference
+
+        dialog = overlap_reference(slicer.util.mainWindow())
+        try:
+            dialog.exec_()
+        finally:
+            dialog.deleteLater()
 
     def restore_review_pair(self, checked=False):
         if self.session_pair and all(node.GetScene() for node in self.overlay_nodes):
