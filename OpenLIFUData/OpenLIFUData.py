@@ -52,7 +52,6 @@ from OpenLIFULib.util import (
     ensure_list,
     replace_widget,
 )
-from OpenLIFULib.volume_thresholding import load_volume_and_threshold_background
 from OpenLIFULib.virtual_fit_results import (
     add_virtual_fit_results_from_openlifu_session_format,
     clear_virtual_fit_results,
@@ -1220,6 +1219,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
 
             self.logic.load_transducer_from_file(filepath)
 
+    @display_errors
     def onLoadVolumePressed(self) -> None:
         """ Call slicer dialog to load volumes into the scene"""
         qsettings = qt.QSettings()
@@ -2467,7 +2467,7 @@ class OpenLIFUDataLogic(ScriptedLoadableModuleLogic):
                 slicer.mrmlScene.RemoveNode(loaded_volumes[idx])
 
         volume_filepath = Path(volume_dir,volume_metadata['data_filename'])
-        loadedVolumeNode, _ = load_volume_and_threshold_background(volume_filepath)
+        loadedVolumeNode = slicer.util.loadVolume(str(volume_filepath))
         # Note: OnNodeAdded/updateLoadedObjectsView is called before openLIFU metadata is assigned to the node so need
         # call updateLoadedObjectsView again to display openlifu name/id.
         assign_openlifu_metadata_to_volume_node(loadedVolumeNode, volume_metadata)
@@ -2479,7 +2479,7 @@ class OpenLIFUDataLogic(ScriptedLoadableModuleLogic):
         parent_dir = Path(filepath).parent
         # Load volume using use slicer default volume name and id based on filepath
         if slicer.app.coreIOManager().fileType(filepath) == 'VolumeFile':
-            load_volume_and_threshold_background(filepath)
+            slicer.util.loadVolume(str(filepath))
 
         # If the user selects a json file, infer volume filepath information based on the volume_metadata.
         elif Path(filepath).suffix == '.json':
