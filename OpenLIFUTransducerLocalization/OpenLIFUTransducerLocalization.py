@@ -52,6 +52,7 @@ from OpenLIFULib.guided_mode_util import get_guided_mode_state, GuidedWorkflowMi
 from OpenLIFULib.skinseg import get_skin_segmentation, generate_skin_segmentation
 from OpenLIFULib.targets import fiducial_to_openlifu_point_id
 from OpenLIFULib.transform_conversion import transducer_transform_node_from_openlifu
+from OpenLIFULib.phantom_coverage import difference_text, world_pose
 from OpenLIFULib.transducer import TRANSDUCER_MODEL_COLORS
 from OpenLIFULib.transducer_tracking_results import (
     TransducerTrackingTransformType,
@@ -2719,8 +2720,9 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
             transducer = selected_transducer,
             virtual_fit_result_node = self._virtual_fit_transform_for_tracking)
         returncode, photoscan_to_volume_transform_node, transducer_to_volume_transform_node = self.wizard.customexec_()
-        self.wizard.deleteLater() # Needed to avoid memory leaks when slicer is exited. 
+        self.wizard.deleteLater() # Needed to avoid memory leaks when slicer is exited.
         self._running_wizard = False
+        self.updateDistanceFromVFLabel()
 
         # Restore previous photoscan/skin segmentation visibility states
         self.updateModelRendering()
@@ -2772,6 +2774,10 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
 
     def updateDistanceFromVFLabel(self) -> None:
 
+        planning = getattr(slicer.modules, "OpenLIFUPrePlanningWidget", None)
+        if hasattr(planning, "coverage"):
+            planning.coverage.schedule()
+
         # If there is a virtual fit result and tracking result,
         # compute a quantitative measure comparing it with the tracked result
         activeData = self.algorithm_input_widget.get_current_data()
@@ -2791,13 +2797,17 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
             photoscan_id = selected_photoscan.id,
             transform_type = TransducerTrackingTransformType.TRANSDUCER_TO_VOLUME)
         if tracking_result and tracking_approved:
-            distance = self.logic.calculate_transform_origin_distance(
-                transform_node1 = tracking_result,
-                transform_node2 = self._virtual_fit_transform_for_tracking)
-            self.ui.quantitativeTransducerTrackingMetricLabel.show()
-            self.ui.quantitativeTransducerTrackingMetricLabel.text = f"Distance from virtual fit (mm): {distance:.2f}"
-            self.ui.quantitativeTransducerTrackingMetricLabel.setToolTip(
-                "Euclidean distance between the virtual fit and tracked transform origins.")
+            label = self.ui.quantitativeTransducerTrackingMetricLabel
+            transducer = selected_transducer.transducer.transducer
+            try:
+                label.text = difference_text(world_pose(self._virtual_fit_transform_for_tracking, transducer),
+                                             world_pose(tracking_result, transducer))
+            except (ValueError, RuntimeError) as exc:
+                label.text = f"Pose comparison unavailable. {exc}"
+            label.setWordWrap(True)
+            label.setToolTip("Relative to the virtual fit. Rotation includes roll. Tilt compares the two +Z axes. "
+                             "These differences do not measure registration accuracy or focal error.")
+            label.show()
         
         else:
             self.ui.quantitativeTransducerTrackingMetricLabel.hide()
@@ -2893,6 +2903,8 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
         
         self.checkCanDisplayVirtualFitResult()
         self.updateVirtualFitStatus()
+        self.updateDistanceFromVFLabel()
+        self.checkCanRunTracking()
 
     def showVirtualFitResult(self):
         """Toggles display of the transducer at the virtual fit result position.

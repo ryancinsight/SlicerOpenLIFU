@@ -96,6 +96,7 @@ class OverlayPreview:
 
     def __init__(self, parent, viewer, planning):
         self.planning = planning
+        self.on_change = lambda: None
         self.viewer = viewer
         self.model = self.highlight = None
         self.points = None
@@ -262,6 +263,7 @@ class OverlayPreview:
         self.model = self.highlight = None
         remove_spot_model(highlight)
         remove_spot_model(model)
+        self.on_change()
 
     def node_removed(self, node):
         if node in self.viewer.overlay_nodes or node == self.viewer.draft_node:
@@ -298,6 +300,7 @@ class OverlayPreview:
                 self.add.setEnabled(phantom)
                 self.describe(extra, phantom)
                 self.actions.show()
+                self.on_change()
         except Exception as exc:
             self.clear()
             self.status.setText(str(exc))

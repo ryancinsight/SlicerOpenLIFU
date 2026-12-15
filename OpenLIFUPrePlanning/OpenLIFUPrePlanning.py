@@ -35,6 +35,7 @@ from OpenLIFULib import (
 from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
 from OpenLIFULib.events import SlicerOpenLIFUEvents
 from OpenLIFULib.overlay_preview import OverlayPreview
+from OpenLIFULib.phantom_coverage import PhantomCoverage
 from OpenLIFULib.guided_mode_util import GuidedWorkflowMixin
 from OpenLIFULib.skinseg import get_skin_segmentation, generate_skin_segmentation
 from OpenLIFULib.targets import fiducial_to_openlifu_point_id
@@ -236,7 +237,10 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         self.ui.addTransformPushButton.setToolTip("Create new virtual fit result")
         self.updateVirtualFitResultsTable()
         slicer.util.getModule("OpenLIFUTransducerLocalization").widgetRepresentation() 
-        self.logic.call_on_chosen_virtual_fit_changed(slicer.modules.OpenLIFUTransducerLocalizationWidget.setVirtualFitResultForTracking)
+        localization = slicer.modules.OpenLIFUTransducerLocalizationWidget
+        self.logic.call_on_chosen_virtual_fit_changed(localization.setVirtualFitResultForTracking)
+        self.coverage = PhantomCoverage(self, localization)
+        self.overlay_preview.on_change = self.coverage.schedule
         # ------------------------------------
 
         self.updateWorkflowControls()
@@ -244,11 +248,13 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
         self.overlay_preview.cleanup()
+        self.coverage.clear()
         self.removeObservers()
 
     def enter(self) -> None:
         """Called each time the user opens this module."""
         self.overlay_preview.refresh()
+        self.coverage.schedule()
         # Make sure parameter node exists and observed
         self.initializeParameterNode()
         self.updateWorkflowControls()
@@ -264,6 +270,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
     def onSceneStartClose(self, caller, event) -> None:
         """Called just before the scene is closed."""
         self.overlay_preview.clear()
+        self.coverage.clear()
         # Parameter node will be reset, do not use it anymore
         self.setParameterNode(None)
 
@@ -565,6 +572,8 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         self._input_update_in_progress = False  # Prevents repeated function calls due to combo box index changed signals
 
         self.updateVirtualFitResultsTable()
+        if hasattr(self, 'coverage'):
+            self.coverage.schedule()
 
     def updateVirtualfitButtons(self):
         """Update the enabled status of all the virtual fit related buttons"""
@@ -715,6 +724,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         session_id : Optional[str] = session.get_session_id() if session is not None else None
 
         if not target:
+            self.logic.chosen_virtual_fit = None
             self.updateVirtualfitButtons()
             return
 
@@ -741,7 +751,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
             self.ui.virtualFitResultTable.resizeRowsToContents()
 
         # If nothing is selected or no results are available
-        if not vf_results:
+        if self.getCurrentVirtualFitSelection() is None:
             self.logic.chosen_virtual_fit = None
         
         self.updateVirtualfitButtons()
