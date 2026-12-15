@@ -18,6 +18,7 @@ from slicer.parameterNodeWrapper import parameterNodeWrapper
 from slicer.util import VTKObservationMixin
 
 # OpenLIFULib imports
+from OpenLIFULib.session_load_cache import defer_table_refresh
 from OpenLIFULib import (
     BusyCursor,
     check_and_install_kwave_binaries,
@@ -267,6 +268,8 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
 
     def updateInputOptions(self):
         """Update the comboboxes, forcing some of them to take values derived from the active session if there is one"""
+        if defer_table_refresh(self.updateInputOptions):
+            return
         self.algorithm_input_widget.update()
 
         # Determine whether solution can be computed based on the status of combo boxes

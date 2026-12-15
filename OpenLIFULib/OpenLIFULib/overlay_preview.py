@@ -6,7 +6,7 @@ import vtk
 
 from OpenLIFULib.overlay_sampling import MAX_POINTS, distribute_points
 from OpenLIFULib.registered_overlay import check_grid, node_grid
-from OpenLIFULib.targets import get_target_candidates
+from OpenLIFULib.targets import batch_target_updates, get_target_candidates
 from OpenLIFULib.util import BusyCursor
 
 
@@ -59,26 +59,29 @@ def append_targets(session, points, region):
     previous = list(session.target_nodes)
     created = []
     try:
-        for i, point in enumerate(points, 1):
-            if existing and np.any(np.linalg.norm(np.asarray(existing) - point, axis=1) < 0.001):
-                continue
-            name = slicer.mrmlScene.GenerateUniqueName(f"{prefix}-{i:02d}")
-            node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", name)
-            created.append(node)
-            node.SetMaximumNumberOfControlPoints(1)
-            node.SetMarkupLabelFormat("%N")
-            node.SetLocked(True)
-            if node.AddControlPoint(vtk.vtkVector3d(*point), name) != 0:
-                raise RuntimeError("Could not create a target.")
-            existing.append(point)
-        if created:
-            # Include unsaved additions in the normal session unload path.
-            session.target_nodes = [*previous, *created]
+        with batch_target_updates():
+            for i, point in enumerate(points, 1):
+                if existing and np.any(np.linalg.norm(np.asarray(existing) - point, axis=1) < 0.001):
+                    continue
+                name = slicer.mrmlScene.GenerateUniqueName(f"{prefix}-{i:02d}")
+                node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", name)
+                created.append(node)
+                node.CreateDefaultDisplayNodes()
+                node.SetMaximumNumberOfControlPoints(1)
+                node.SetMarkupLabelFormat("%N")
+                node.SetLocked(True)
+                if node.AddControlPoint(vtk.vtkVector3d(*point), name) != 0:
+                    raise RuntimeError("Could not create a target.")
+                existing.append(point)
+            if created:
+                # Include unsaved additions in the normal session unload path.
+                session.target_nodes = [*previous, *created]
         return created
     except Exception:
-        for node in reversed(created):
-            slicer.mrmlScene.RemoveNode(node)
-        session.target_nodes = previous
+        with batch_target_updates():
+            for node in reversed(created):
+                slicer.mrmlScene.RemoveNode(node)
+            session.target_nodes = previous
         raise
 
 

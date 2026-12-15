@@ -22,6 +22,7 @@ from slicer.parameterNodeWrapper import parameterNodeWrapper
 from slicer.util import VTKObservationMixin
 
 # OpenLIFULib imports
+from OpenLIFULib.session_load_cache import defer_table_refresh
 from OpenLIFULib import (
     OpenLIFUAlgorithmInputWidget,
     SlicerOpenLIFUProtocol,
@@ -416,6 +417,8 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
     def updateTargetsListView(self):
         """Update the list of targets in the target management UI"""
+        if defer_table_refresh(self.updateTargetsListView):
+            return
         currently_selected_row = self.ui.targetListWidget.currentRow
         
         self.ui.targetListWidget.clear()
@@ -553,6 +556,8 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
     def updateInputOptions(self):
         """Update the algorithm input options"""
+        if defer_table_refresh(self.updateInputOptions):
+            return
 
         self._input_update_in_progress = True
         self.algorithm_input_widget.update()
@@ -657,6 +662,8 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
             )
 
     def updateWorkflowControls(self):
+        if defer_table_refresh(self.updateWorkflowControls):
+            return
         session = get_openlifu_data_parameter_node().loaded_session
         session_id = None if session is None else session.get_session_id()
 

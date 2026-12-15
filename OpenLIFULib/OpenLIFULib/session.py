@@ -12,6 +12,7 @@ from OpenLIFULib.volume_thresholding import load_volume_and_threshold_background
 from OpenLIFULib.lazyimport import openlifu_lz
 from OpenLIFULib.parameter_node_utils import SlicerOpenLIFUSessionWrapper, SlicerOpenLIFUPhotoscanWrapper
 from OpenLIFULib.targets import (
+    batch_target_updates,
     openlifu_point_to_fiducial,
     fiducial_to_openlifu_point,
 )
@@ -122,9 +123,12 @@ class SlicerOpenLIFUSession:
 
     def clear_volume_and_target_nodes(self) -> None:
         """Clear the session's affiliated volume and target nodes from the scene."""
-        for node in [self.volume_node, *self.target_nodes]:
-            if node is not None:
-                slicer.mrmlScene.RemoveNode(node)
+        if self.volume_node is not None:
+            slicer.mrmlScene.RemoveNode(self.volume_node)
+        with batch_target_updates():
+            for node in list(self.target_nodes):
+                if node is not None:
+                    slicer.mrmlScene.RemoveNode(node)
 
     def get_initial_center_point(self) -> Tuple[float]:
         """Get a point in slicer RAS space that would be reasonable to start slices centered on when first loading this session.
@@ -169,8 +173,7 @@ class SlicerOpenLIFUSession:
             slicer.modules.OpenLIFUPrePlanningWidget.showSkin(volume_node)
 
         # Load targets
-        from OpenLIFULib.session_load_cache import batch_table_updates
-        with batch_table_updates():
+        with batch_target_updates():
             target_nodes = [openlifu_point_to_fiducial(target) for target in session.targets]
 
 
