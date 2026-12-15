@@ -149,7 +149,12 @@ class SlicerOpenLIFUSession:
         """
 
         # Load volume
-        volume_node, foreground_mask = load_volume_and_threshold_background(volume_info['data_abspath'])
+        if session.attrs.get("review_ct_id"):
+            # Keep the registered MR intact. Skin generation can derive its own mask.
+            volume_node = slicer.util.loadVolume(str(volume_info["data_abspath"]))
+            foreground_mask = None
+        else:
+            volume_node, foreground_mask = load_volume_and_threshold_background(volume_info['data_abspath'])
         assign_openlifu_metadata_to_volume_node(volume_node, volume_info)
 
         if (

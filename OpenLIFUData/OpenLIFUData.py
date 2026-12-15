@@ -1255,7 +1255,74 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         draft_layout.addWidget(self.draft_center)
         form.addRow(self.draft_box)
         self.ui.volumesCollapsibleButton.layout().insertWidget(0, box)
+        self.session_bar = qt.QToolBar("Registered image review")
+        self.session_bar.setObjectName("RegisteredImageReview")
+        slicer.util.mainWindow().addToolBar(qt.Qt.BottomToolBarArea, self.session_bar)
+        self.session_bar.addWidget(qt.QLabel("  MR / CT review   CT opacity "))
+        self.session_opacity = qt.QSlider(qt.Qt.Horizontal)
+        self.session_opacity.setRange(0, 100)
+        self.session_opacity.setFixedWidth(110)
+        self.session_opacity.valueChanged.connect(self.overlay_opacity.setValue)
+        self.overlay_opacity.valueChanged.connect(self.session_opacity.setValue)
+        self.session_opacity.setValue(self.overlay_opacity.value)
+        self.session_bar.addWidget(self.session_opacity)
+        self.session_restore = qt.QPushButton("Show MR / CT")
+        self.session_restore.clicked.connect(self.restore_review_pair)
+        self.session_bar.addWidget(self.session_restore)
+        self.session_checks = []
+        for text, original in zip(("Draft contour", "Expansion"), self.draft_checks):
+            toggle = qt.QCheckBox(text)
+            toggle.toggled.connect(original.setChecked)
+            original.toggled.connect(toggle.setChecked)
+            self.session_bar.addWidget(toggle)
+            self.session_checks.append(toggle)
+        self.session_center = qt.QPushButton("Go to contour")
+        self.session_center.clicked.connect(self.center_draft)
+        self.session_bar.addWidget(self.session_center)
+        self.logic.review_widget = self
         self.reset_overlay_controls()
+
+    def restore_review_pair(self, checked=False):
+        if self.session_pair and all(node.GetScene() for node in self.overlay_nodes):
+            slicer.util.setSliceViewerLayers(background=self.overlay_nodes[0],
+                                             foreground=self.overlay_nodes[1],
+                                             foregroundOpacity=self.session_opacity.value / 100.0)
+
+    def attach_session_ct(self, session, mr):
+        from OpenLIFULib.registered_overlay import check_grid, node_grid, preflight, review_mask_folder
+
+        db = get_cur_db()
+        ct_id = session.attrs["review_ct_id"]
+        if ct_id not in db.get_volume_ids(session.subject_id):
+            raise ValueError("The linked CT is missing from this subject.")
+        mr_path = Path(db.get_volume_info(session.subject_id, session.volume_id)["data_abspath"])
+        info = db.get_volume_info(session.subject_id, ct_id)
+        path = Path(info["data_abspath"])
+        preflight([mr_path, path])
+        folder = review_mask_folder(mr_path)
+        ct = slicer.util.loadVolume(str(path), properties={"show": False})
+        try:
+            check_grid(*node_grid(mr), *node_grid(ct))
+            ct.SetName(info["name"] + " (review)")
+            ct.SetSaveWithScene(False)
+            ct.GetDisplayNode().AutoWindowLevelOff()
+            ct.GetDisplayNode().SetWindowLevel(1800, 400)
+            self.session_pair = True
+            self.overlay_nodes = (mr, ct)
+            self.draft_folder = folder
+            for control in (self.overlay_load, self.overlay_clear, self.overlay_mr, self.overlay_ct):
+                control.setEnabled(False)
+            self.overlay_opacity.setEnabled(True)
+            self.overlay_status.setTextFormat(qt.Qt.PlainText)
+            self.overlay_status.setText(f"Session MR {session.volume_id} / CT {ct_id}. Use the review toolbar.")
+            for control in [*self.session_checks, self.session_center]:
+                control.setVisible(folder is not None)
+            self.restore_review_pair()
+            self.session_bar.show()
+        except Exception:
+            self.reset_overlay_controls()
+            slicer.mrmlScene.RemoveNode(ct)
+            raise
 
     @display_errors
     def show_draft_segments(self, checked=False):
@@ -1275,7 +1342,9 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
             display = self.draft_node.GetDisplayNode()
             for checkbox, sid in zip(self.draft_checks, self.draft_ids):
                 display.SetSegmentVisibility(sid, checkbox.checked)
-        self.draft_center.setEnabled(any(c.checked for c in self.draft_checks))
+        enabled = any(c.checked for c in self.draft_checks)
+        self.draft_center.setEnabled(enabled)
+        self.session_center.setEnabled(enabled)
 
     def center_draft(self, checked=False):
         if self.draft_node is not None:
@@ -1283,6 +1352,9 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
             slicer.vtkMRMLSliceNode.JumpAllSlices(slicer.mrmlScene, *center)
 
     def reset_overlay_controls(self):
+        self.session_pair = False
+        self.session_bar.hide()
+        self.session_center.setEnabled(False)
         self.draft_folder = None
         self.draft_node = None
         self.draft_ids = ()
@@ -1347,7 +1419,8 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
     def unload_registered_pair(self, checked=False):
         if self.draft_node is not None and self.draft_node.GetScene():
             slicer.mrmlScene.RemoveNode(self.draft_node)
-        for node in self.overlay_nodes:
+        # The session owns its MR, only the CT belongs to the viewer.
+        for node in (self.overlay_nodes[1:] if self.session_pair else self.overlay_nodes):
             if node.GetScene():
                 slicer.mrmlScene.RemoveNode(node)
         self.reset_overlay_controls()
@@ -1840,6 +1913,9 @@ class OpenLIFUDataLogic(ScriptedLoadableModuleLogic):
         loaded_session = self.getParameterNode().loaded_session
         if loaded_session is None:
             return # There is no active session to clear
+        viewer = getattr(self, "review_widget", None)
+        if viewer and viewer.session_pair:
+            viewer.unload_registered_pair(None)
         self.getParameterNode().loaded_session = None
         if clean_up_scene:
             loaded_session.clear_volume_and_target_nodes()
@@ -2246,6 +2322,15 @@ class OpenLIFUDataLogic(ScriptedLoadableModuleLogic):
                         )
 
         self.session_loading_unloading_in_progress = False  
+
+        if session_openlifu.attrs.get("review_ct_id") and getattr(self, "review_widget", None):
+            try:
+                self.review_widget.attach_session_ct(session_openlifu, new_session.volume_node)
+            except Exception as exc:
+                slicer.util.warningDisplay(
+                    f"The MR session is active. The linked CT and draft overlays are unavailable.\n{exc}",
+                    windowTitle="MR only",
+                )
 
     # TODO: This should be a widget level function
     def _on_transducer_transform_modified(self, transducer: SlicerOpenLIFUTransducer) -> None:
