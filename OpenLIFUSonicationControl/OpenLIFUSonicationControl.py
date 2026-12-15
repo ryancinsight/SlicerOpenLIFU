@@ -286,6 +286,8 @@ class OpenLIFUSonicationControlWidget(ScriptedLoadableModuleWidget, VTKObservati
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
         logging.debug("OpenLIFUSonicationControlWidget.cleanup() called")
+        if self.logic is not None:
+            self.logic.shutdown()
         self.removeObservers()
 
     def enter(self) -> None:
@@ -681,10 +683,14 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
         """Runs the asyncio event loop to monitor USB device status."""
         asyncio.set_event_loop(self._monitor_loop)
         try:
-            self._monitor_loop.run_until_complete(
+            self._monitor_task = self._monitor_loop.create_task(
                 self.cur_lifu_interface.start_monitoring(interval=1)
             )
+            self._monitor_loop.run_until_complete(self._monitor_task)
             self._monitor_loop.run_forever()
+        except asyncio.CancelledError:
+            # Normal completion when the module requests shutdown.
+            return
         except Exception as e:
             logging.error(f"[LIFU] Monitor loop error: {e}")
 
@@ -766,13 +772,33 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
         logging.getLogger("LIFUHVController").setLevel(logging.ERROR)
         logging.getLogger("LIFUTXDevice").setLevel(logging.ERROR)
 
+    def shutdown(self) -> None:
+        """Release Python-backed Qt signal handlers before interpreter teardown."""
+        if getattr(self, "_shutting_down", False):
+            return
+        self._shutting_down = True
+        self.monitoring_timer.stop()
+        self.stop_monitoring()
+        # The worker emits through this object. Never delete it while still in use.
+        if self._monitor_thread.is_alive():
+            logging.warning("Monitor still running at shutdown")
+            return
+        self.qt_signals.deleteLater()
+
+    def _cancel_monitor(self) -> None:
+        # Run on the worker thread so cancellation propagates to the polling tasks.
+        if self._monitor_task.done():
+            self._monitor_loop.stop()
+        else:
+            self._monitor_task.cancel()
+
     def stop_monitoring(self):
         if self.cur_lifu_interface:
             self.cur_lifu_interface.stop_monitoring()
 
         if hasattr(self, "_monitor_loop") and self._monitor_loop:
-            if self._monitor_loop.is_running():
-                self._monitor_loop.call_soon_threadsafe(self._monitor_loop.stop)
+            if not self._monitor_loop.is_closed() and self._monitor_thread.is_alive():
+                self._monitor_loop.call_soon_threadsafe(self._cancel_monitor)
 
         if hasattr(self, "_monitor_thread") and self._monitor_thread:
             if self._monitor_thread.is_alive():
