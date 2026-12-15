@@ -359,11 +359,11 @@ class OpenLIFUDatabaseLogic(ScriptedLoadableModuleLogic):
     @staticmethod
     def get_database_destination():
         if sys.platform.startswith("win"):
-            return Path(os.environ["APPDATA"]) / "OpenLIFU-app" / "db"
+            return Path(os.environ["APPDATA"]) / "OpenLIFU-Dev" / "db"
         elif sys.platform.startswith("darwin"):
-            return Path.home() / "Library" / "Application Support" / "OpenLIFU-app" / "db"
+            return Path.home() / "Library" / "Application Support" / "OpenLIFU-Dev" / "db"
         elif sys.platform.startswith("linux"):
-            return Path.home() / ".local" / "share" / "OpenLIFU-app" / "db"
+            return Path.home() / ".local" / "share" / "OpenLIFU-Dev" / "db"
         else:
             raise NotImplementedError("Unsupported platform")
 

@@ -1266,6 +1266,9 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.updateLoadedObjectsView() # Call function here to update view based on node attributes (for texture volume)
 
     def updateLoadedObjectsView(self):
+        from OpenLIFULib.session_load_cache import defer_table_refresh
+        if defer_table_refresh(self.updateLoadedObjectsView):
+            return
         self.loadedObjectsItemModel.removeRows(0,self.loadedObjectsItemModel.rowCount())
         parameter_node = self._parameterNode
         if parameter_node is None:

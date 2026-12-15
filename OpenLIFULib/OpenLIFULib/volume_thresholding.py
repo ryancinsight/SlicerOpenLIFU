@@ -37,7 +37,8 @@ def threshold_volume_by_foreground_mask(volume_node:vtkMRMLScalarVolumeNode) -> 
         logging.info("Casting volume to float for the sake of `threshold_volume_by_foreground_mask`.")
         cast_volume_to_float(volume_node)
 
-    foreground_mask = openlifu_lz().seg.skinseg.compute_foreground_mask(volume_array)
+    from OpenLIFULib.session_load_cache import foreground_mask as cached_foreground_mask
+    foreground_mask = cached_foreground_mask(volume_array, openlifu_lz().seg.skinseg)
     slicer.util.arrayFromVolume(volume_node)[~foreground_mask] = background_value
     volume_node.GetDisplayNode().SetThreshold(volume_array_min,volume_array.max())
     volume_node.GetDisplayNode().SetApplyThreshold(1)

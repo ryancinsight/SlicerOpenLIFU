@@ -164,7 +164,9 @@ class SlicerOpenLIFUSession:
             slicer.modules.OpenLIFUPrePlanningWidget.showSkin(volume_node)
 
         # Load targets
-        target_nodes = [openlifu_point_to_fiducial(target) for target in session.targets]
+        from OpenLIFULib.session_load_cache import batch_table_updates
+        with batch_table_updates():
+            target_nodes = [openlifu_point_to_fiducial(target) for target in session.targets]
 
 
         return SlicerOpenLIFUSession(SlicerOpenLIFUSessionWrapper(session), volume_node, target_nodes)
