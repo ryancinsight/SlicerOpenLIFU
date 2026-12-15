@@ -329,6 +329,10 @@ class OverlayPreview:
         self.clear()
         skipped = len(current) - len(added)
         if added:
+            shapes = self.viewer.target_shapes
+            for node in added:
+                shapes.track(node, self.diameters())
+            shapes.redraw()
             self.planning.selectTargetByID(added[0].GetID())
             self.planning.updateWorkflowControls()
         message = "Added 1 target." if len(added) == 1 else f"Added {len(added)} targets."

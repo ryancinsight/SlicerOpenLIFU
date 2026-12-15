@@ -165,6 +165,49 @@ class OverlayPreviewTest(unittest.TestCase):
         self.assertEqual(append_targets(session, points, 1), [])
         self.assertEqual(session.target_nodes, added)
 
+    def test_target_shapes_follow_session_and_edits(self):
+        from OpenLIFULib.target_shapes import TargetShapes
+
+        session = self.session
+        record = session.session.session
+        record.attrs["phantom"] = True
+        points = overlay_points(self.viewer, 1, 2)
+        nodes = append_targets(session, points, 1)
+        for node in nodes:
+            self.addCleanup(slicer.mrmlScene.RemoveNode, node)
+        shapes = TargetShapes(self.viewer.session_bar)
+        self.addCleanup(shapes.clear)
+        for node in nodes:
+            shapes.track(node, [8, 8, 11.25])
+        shapes.redraw()
+        self.assert_surfaces(shapes.model, points, [8, 8, 11.25])
+        self.assertFalse(nodes[0].GetDisplayVisibility())
+        shapes.toggle.setChecked(False)
+        self.assertIsNone(shapes.model)
+        self.assertTrue(nodes[0].GetDisplayVisibility())
+        shapes.toggle.setChecked(True)
+        nodes[0].SetLocked(False)
+        shapes.redraw()
+        self.assertTrue(nodes[0].GetDisplayVisibility())
+        self.assert_surfaces(shapes.model, points[1:], [8, 8, 11.25])
+        nodes[0].SetNthControlPointPosition(0, 3, 4, 5)
+        nodes[0].SetLocked(True)
+        self.assertTrue(shapes.timer.isActive())
+        nodes[0].SetName("Renamed-spot")
+        shapes.write(record, nodes)
+        self.assertEqual(record.attrs[shapes.KEY]["Renamed-spot"], [8, 8, 11.25])
+        shapes.restore(record, nodes)
+        self.assert_surfaces(shapes.model, [[3, 4, 5], points[1]], [8, 8, 11.25])
+        shapes.node_removed(nodes[0])
+        shapes.redraw()
+        self.assert_surfaces(shapes.model, points[1:], [8, 8, 11.25])
+        shapes.write(record, nodes[1:])
+        self.assertNotIn("Renamed-spot", record.attrs[shapes.KEY])
+        record.attrs["phantom"] = False
+        shapes.restore(record, nodes)
+        self.assertIsNone(shapes.model)
+        self.assertTrue(nodes[1].GetDisplayVisibility())
+
     def test_partial_batch_rollback(self):
         before = get_target_candidates()
         session = self.session
