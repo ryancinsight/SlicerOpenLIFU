@@ -11,6 +11,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/lazyimport.py
   OpenLIFULib/parameter_node_utils.py
   OpenLIFULib/session.py
+  OpenLIFULib/session_load_cache.py
   OpenLIFULib/transducer.py
   OpenLIFULib/targets.py
   OpenLIFULib/simulation.py
