@@ -33,6 +33,7 @@ from OpenLIFULib import (
 )
 from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
 from OpenLIFULib.events import SlicerOpenLIFUEvents
+from OpenLIFULib.overlay_preview import OverlayPreview
 from OpenLIFULib.guided_mode_util import GuidedWorkflowMixin
 from OpenLIFULib.skinseg import get_skin_segmentation, generate_skin_segmentation
 from OpenLIFULib.targets import fiducial_to_openlifu_point_id
@@ -211,6 +212,8 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
         self.ui.newTargetButton.clicked.connect(self.onNewTargetClicked)
         self.ui.removeTargetButton.clicked.connect(self.onremoveTargetClicked)
+        self.overlay_preview = OverlayPreview(
+            self.ui.permissionsWidget1, slicer.util.getModuleWidget("OpenLIFUData"))
         self.ui.lockButton.clicked.connect(self.onLockClicked)
         self.ui.approveButton.clicked.connect(self.onApproveClicked)
         self.ui.virtualfitButton.clicked.connect(self.onRunAutoFitClicked)
@@ -238,16 +241,19 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
+        self.overlay_preview.cleanup()
         self.removeObservers()
 
     def enter(self) -> None:
         """Called each time the user opens this module."""
+        self.overlay_preview.refresh()
         # Make sure parameter node exists and observed
         self.initializeParameterNode()
         self.updateWorkflowControls()
 
     def exit(self) -> None:
         """Called each time the user opens a different module."""
+        self.overlay_preview.clear()
         # Do not react to parameter node changes (GUI will be updated when the user enters into the module)
         if self._parameterNode:
             self._parameterNode.disconnectGui(self._parameterNodeGuiTag)
@@ -255,6 +261,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
     def onSceneStartClose(self, caller, event) -> None:
         """Called just before the scene is closed."""
+        self.overlay_preview.clear()
         # Parameter node will be reset, do not use it anymore
         self.setParameterNode(None)
 
@@ -300,6 +307,8 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
     @vtk.calldata_type(vtk.VTK_OBJECT)
     def onNodeRemoved(self, caller, event, node : slicer.vtkMRMLNode) -> None:
+        if hasattr(self, "overlay_preview"):
+            self.overlay_preview.node_removed(node)
 
         if node.GetAttribute("cloned"):
             return

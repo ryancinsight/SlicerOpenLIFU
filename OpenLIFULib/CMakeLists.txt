@@ -12,6 +12,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/parameter_node_utils.py
   OpenLIFULib/registered_overlay.py
   OpenLIFULib/overlay_sampling.py
+  OpenLIFULib/overlay_preview.py
   OpenLIFULib/session.py
   OpenLIFULib/session_load_cache.py
   OpenLIFULib/transducer.py
