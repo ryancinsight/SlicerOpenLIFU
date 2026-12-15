@@ -735,6 +735,8 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
 
         # ---- LIFU Interface Connection ----
         
+        self._signal_lock = threading.RLock()
+        self._shutting_down = False
         self.qt_signals = LIFUQtSignals()
 
         # These connections cross the monitor-thread → main-thread boundary.
@@ -774,16 +776,28 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
 
     def shutdown(self) -> None:
         """Release Python-backed Qt signal handlers before interpreter teardown."""
-        if getattr(self, "_shutting_down", False):
-            return
-        self._shutting_down = True
+        with self._signal_lock:
+            if self._shutting_down:
+                return
+            self._shutting_down = True
         self.monitoring_timer.stop()
-        self.stop_monitoring()
-        # The worker emits through this object. Never delete it while still in use.
-        if self._monitor_thread.is_alive():
-            logging.warning("Monitor still running at shutdown")
-            return
-        self.qt_signals.deleteLater()
+        interface = self.cur_lifu_interface
+        interface.signal_connect.disconnect(self.on_lifu_device_connected)
+        interface.signal_disconnect.disconnect(self.on_lifu_device_disconnected)
+        interface.signal_data_received.disconnect(self.on_lifu_data_received)
+        try:
+            if self.stop_monitoring():
+                interface.close()
+        except Exception:
+            logging.exception("Interface cleanup failed")
+        finally:
+            # In-flight callbacks use the same lock and cannot emit after shutdown.
+            self.qt_signals.deleteLater()
+
+    def _emit_if_active(self, name, *args):
+        with self._signal_lock:
+            if not self._shutting_down:
+                getattr(self.qt_signals, name).emit(*args)
 
     def _cancel_monitor(self) -> None:
         # Run on the worker thread so cancellation propagates to the polling tasks.
@@ -792,7 +806,7 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
         else:
             self._monitor_task.cancel()
 
-    def stop_monitoring(self):
+    def stop_monitoring(self) -> bool:
         if self.cur_lifu_interface:
             self.cur_lifu_interface.stop_monitoring()
 
@@ -803,6 +817,9 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
         if hasattr(self, "_monitor_thread") and self._monitor_thread:
             if self._monitor_thread.is_alive():
                 self._monitor_thread.join(timeout=2)
+                if self._monitor_thread.is_alive():
+                    logging.warning("Monitor still running after stop request")
+                    return False
 
         if hasattr(self, "_monitor_loop") and self._monitor_loop:
             try:
@@ -810,19 +827,17 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
             except Exception as e:
                 logging.warning("Error closing monitor loop: %s", e)
 
+        return True
+
     def reinitialize_lifu_interface(self, test_mode: bool = False):
         """Cleanly shut down and reinitialize the LIFUInterface."""
         logging.debug("reinitialize_lifu_interface() called with test_mode=%s", test_mode)
 
-        try:
-            self.monitoring_timer.stop()
-            self.stop_monitoring()
-
-            if self.cur_lifu_interface:
-                self.cur_lifu_interface.close()
-
-        except Exception as e:
-            logging.warning("[LIFU] Error during interface cleanup: %s", e)
+        self.monitoring_timer.stop()
+        if self._shutting_down or not self.stop_monitoring():
+            raise RuntimeError("Mode change cancelled. Monitoring has not stopped. Restart OpenLIFU Dev.")
+        if self.cur_lifu_interface:
+            self.cur_lifu_interface.close()
 
         # Recreate interface
         self.cur_lifu_interface = openlifu_lz().io.LIFUInterface(
@@ -1030,29 +1045,31 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
 
     def on_lifu_device_connected(self, descriptor, port):
         logging.info(f"🔌 CONNECTED: {descriptor} on port {port}")
-        self.qt_signals.deviceConnected.emit()
+        self._emit_if_active("deviceConnected")
 
     def on_lifu_device_disconnected(self, descriptor, port):
         logging.info(f"❌ DISCONNECTED: {descriptor} from port {port}")
-        self.qt_signals.deviceDisconnected.emit()
+        self._emit_if_active("deviceDisconnected")
     
     def on_lifu_data_received(self, descriptor, message):
         """Called when the LIFUInterface receives data from the hardware.
         This is used to update the run progress and hardware status.
         """
+        if self._shutting_down:
+            return
         logging.info(f"📦 DATA [{descriptor}]: {message}")
 
         if descriptor == "TX":
             try:
                 parsed = self.parse_status_string(message)
                 progress = parsed["pulse_train_percent"]
-                self.qt_signals.runProgressUpdated.emit(progress) 
+                self._emit_if_active("runProgressUpdated", progress)
                 if parsed["status"] in {"RUNNING", "STOPPED"}:
                     # Update internal trigger state and notify QML
                     if parsed["status"] == "STOPPED":
                         logging.info("Trigger is stopped.")
                         self.cur_lifu_interface.set_status(openlifu_lz().io.LIFUInterfaceStatus.STATUS_FINISHED)
-                        self.qt_signals.finishScanning.emit(True)  # Signal that scanning is finished 
+                        self._emit_if_active("finishScanning", True)  # Signal that scanning is finished
                     else:
                         #update status
                         self.cur_lifu_interface.set_status(openlifu_lz().io.LIFUInterfaceStatus.STATUS_RUNNING)
@@ -1061,7 +1078,7 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
                 logging.error(f"Failed to parse and update trigger state: {e}")
         
 
-        self.qt_signals.dataReceived.emit(descriptor, message)
+        self._emit_if_active("dataReceived", descriptor, message)
     
     def run(self):
         " Returns True when the sonication control algorithm is done"
