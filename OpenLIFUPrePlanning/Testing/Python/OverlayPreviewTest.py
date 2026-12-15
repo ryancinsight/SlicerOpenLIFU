@@ -6,7 +6,7 @@ import numpy as np
 import qt
 import slicer
 
-from OpenLIFULib.overlay_preview import OverlayPreview, overlay_points
+from OpenLIFULib.overlay_preview import OverlayPreview, append_targets, overlay_points
 from OpenLIFULib.targets import get_target_candidates
 
 
@@ -30,7 +30,9 @@ class OverlayPreviewTest(unittest.TestCase):
             sid = seg.GetSegmentation().AddEmptySegment("", name)
             slicer.util.updateSegmentBinaryLabelmapFromArray(values, seg, sid, mr)
             ids.append(sid)
-        self.params = SimpleNamespace(loaded_session=SimpleNamespace(volume_node=mr))
+        self.session = SimpleNamespace(volume_node=mr, target_nodes=[],
+                                       session=SimpleNamespace(session=SimpleNamespace(attrs={})))
+        self.params = SimpleNamespace(loaded_session=self.session)
         self.viewer = SimpleNamespace(
             logic=SimpleNamespace(getParameterNode=lambda: self.params),
             overlay_nodes=(mr, ct), draft_node=seg, draft_ids=ids,
@@ -60,7 +62,7 @@ class OverlayPreviewTest(unittest.TestCase):
         parent = qt.QWidget()
         qt.QVBoxLayout(parent)
         self.addCleanup(parent.deleteLater)
-        preview = OverlayPreview(parent, self.viewer)
+        preview = OverlayPreview(parent, self.viewer, None)
         self.addCleanup(preview.cleanup)
         before = get_target_candidates()
         preview.count.setValue(1)
@@ -76,3 +78,41 @@ class OverlayPreviewTest(unittest.TestCase):
         self.assertIsNotNone(preview.points)
         self.viewer.draft_node.Modified()
         self.assertIsNone(preview.points)
+
+    def test_batch_requires_explicit_phantom_flag(self):
+        before = get_target_candidates()
+        points = overlay_points(self.viewer, 1, 3)
+        for attrs in ({}, {"phantom": False}, {"phantom": "true"}, {"phantom": 1}):
+            self.session.session.session.attrs = attrs
+            with self.assertRaisesRegex(ValueError, "phantom"):
+                append_targets(self.session, points, 1)
+        self.assertEqual(get_target_candidates(), before)
+        self.assertEqual(self.session.target_nodes, [])
+
+    def test_batch_targets(self):
+        before = get_target_candidates()
+        session = self.session
+        session.session.session.attrs["phantom"] = True
+        points = overlay_points(self.viewer, 1, 4)
+        added = append_targets(session, points, 1)
+        for node in added:
+            self.addCleanup(slicer.mrmlScene.RemoveNode, node)
+        self.assertEqual(session.target_nodes, added)
+        self.assertEqual(len(get_target_candidates()), len(before) + 4)
+        for node, point in zip(added, points):
+            self.assertTrue(node.GetLocked())
+            self.assertEqual(node.GetMaximumNumberOfControlPoints(), 1)
+            self.assertEqual(node.GetNthControlPointLabel(0), node.GetName())
+            np.testing.assert_allclose(node.GetNthControlPointPositionWorld(0), point)
+        self.assertEqual(append_targets(session, points, 1), [])
+        self.assertEqual(session.target_nodes, added)
+
+    def test_partial_batch_rollback(self):
+        before = get_target_candidates()
+        session = self.session
+        session.session.session.attrs["phantom"] = True
+        points = overlay_points(self.viewer, 1, 2)
+        with self.assertRaises((ValueError, TypeError)):
+            append_targets(session, [points[0], [1, 2, 3, 4]], 1)
+        self.assertEqual(session.target_nodes, [])
+        self.assertEqual(get_target_candidates(), before)

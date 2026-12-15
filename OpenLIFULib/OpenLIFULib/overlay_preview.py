@@ -1,10 +1,12 @@
 """Overlay selection and temporary geometry in Pre-Planning's Targets section."""
+import numpy as np
 import qt
 import slicer
 import vtk
 
 from OpenLIFULib.overlay_sampling import MAX_POINTS, distribute_points
 from OpenLIFULib.registered_overlay import check_grid, node_grid
+from OpenLIFULib.targets import get_target_candidates
 from OpenLIFULib.util import BusyCursor
 
 
@@ -43,10 +45,48 @@ def overlay_points(viewer, region, count):
     return distribute_points(mask, matrix, count)
 
 
+def is_phantom(session):
+    """Only an explicit boolean in the active session opts in to batch placement."""
+    return session is not None and session.session.session.attrs.get("phantom") is True
+
+
+def append_targets(session, points, region):
+    """Append a reviewed batch as locked, individually editable session targets."""
+    if not is_phantom(session):
+        raise ValueError("Batch placement requires a phantom session.")
+    existing = [node.GetNthControlPointPositionWorld(0) for node in get_target_candidates()]
+    prefix = ("Draft", "Expansion", "Margin")[region]
+    previous = list(session.target_nodes)
+    created = []
+    try:
+        for i, point in enumerate(points, 1):
+            if existing and np.any(np.linalg.norm(np.asarray(existing) - point, axis=1) < 0.001):
+                continue
+            name = slicer.mrmlScene.GenerateUniqueName(f"{prefix}-{i:02d}")
+            node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", name)
+            created.append(node)
+            node.SetMaximumNumberOfControlPoints(1)
+            node.SetMarkupLabelFormat("%N")
+            node.SetLocked(True)
+            if node.AddControlPoint(vtk.vtkVector3d(*point), name) != 0:
+                raise RuntimeError("Could not create a target.")
+            existing.append(point)
+        if created:
+            # Include unsaved additions in the normal session unload path.
+            session.target_nodes = [*previous, *created]
+        return created
+    except Exception:
+        for node in reversed(created):
+            slicer.mrmlScene.RemoveNode(node)
+        session.target_nodes = previous
+        raise
+
+
 class OverlayPreview:
     """Preview points as one temporary model, never as target fiducials."""
 
-    def __init__(self, parent, viewer):
+    def __init__(self, parent, viewer, planning):
+        self.planning = planning
         self.viewer = viewer
         self.model = None
         self.points = None
@@ -77,6 +117,10 @@ class OverlayPreview:
         self.buttons.addStretch(1)
         clear = qt.QPushButton("Clear preview")
         self.buttons.addWidget(clear)
+        self.add = qt.QPushButton("Add to Targets")
+        self.add.setToolTip("Append locked points to this session. Existing targets are kept.")
+        self.buttons.addWidget(self.add)
+        self.add.clicked.connect(self.add_targets)
         self.status = qt.QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(qt.Qt.PlainText)
@@ -140,11 +184,51 @@ class OverlayPreview:
                 self.index.setSuffix(f" of {len(self.points)}")
                 self.index.setValue(1)
                 self.jump(1)
-                self.status.setText("Green markers show geometric centres only. No field coverage estimate.")
+                phantom = is_phantom(self.viewer.logic.getParameterNode().loaded_session)
+                self.add.setEnabled(phantom)
+                self.status.setText(
+                    "Green markers show geometric centres only. No field coverage estimate."
+                    if phantom else "Preview only. Batch placement requires a marked phantom session.")
                 self.actions.show()
         except Exception as exc:
             self.clear()
             self.status.setText(str(exc))
+
+    def add_targets(self, checked=False):
+        """Re-read the source and reject stale previews before changing the scene."""
+        if self.points is None:
+            return
+        try:
+            with BusyCursor():
+                params = self.viewer.logic.getParameterNode()
+                planner = slicer.util.getModuleLogic("OpenLIFUSonicationPlanner")
+                if params.loaded_solution is not None or planner.solution_analysis_exists():
+                    raise ValueError("Close the active solution before adding targets.")
+                interaction = slicer.mrmlScene.GetNodeByID("vtkMRMLInteractionNodeSingleton")
+                if (interaction.GetCurrentInteractionMode() == interaction.Place
+                        or self.planning._vf_interaction_in_progress):
+                    raise ValueError("Finish manual placement or virtual fitting before adding targets.")
+                region = self.region.currentIndex
+                current = overlay_points(self.viewer, region, self.count.value)
+                if not self.model or not self.model.GetScene() or not np.array_equal(current, self.points):
+                    raise ValueError("The overlay or preview changed. Preview the points again.")
+                added = append_targets(params.loaded_session, current, region)
+        except Exception as exc:
+            self.clear()
+            self.status.setText(str(exc))
+            return
+
+        self.clear()
+        skipped = len(current) - len(added)
+        if added:
+            self.planning.selectTargetByID(added[0].GetID())
+            self.planning.updateWorkflowControls()
+        message = "Added 1 target." if len(added) == 1 else f"Added {len(added)} targets."
+        if skipped:
+            message += " Skipped 1 existing point." if skipped == 1 else f" Skipped {skipped} existing points."
+        if added:
+            message += " Save the session to keep them."
+        self.status.setText(message)
 
     def jump(self, index):
         if self.points is not None and 1 <= index <= len(self.points):
