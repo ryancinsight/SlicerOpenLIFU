@@ -4,13 +4,13 @@ import qt
 import slicer
 import vtk
 
-from OpenLIFULib.overlay_sampling import MAX_POINTS, distribute_points
+from OpenLIFULib.overlay_sampling import MAX_POINTS, distribute_points, ellipsoid_fill
 from OpenLIFULib.registered_overlay import check_grid, node_grid
 from OpenLIFULib.targets import batch_target_updates, get_target_candidates
 from OpenLIFULib.util import BusyCursor
 
 
-def overlay_points(viewer, region, count):
+def overlay_grid(viewer, region):
     """Read the currently displayed segments on the active session MR grid."""
     session = viewer.logic.getParameterNode().loaded_session
     if not viewer.session_pair or session is None or len(viewer.overlay_nodes) != 2:
@@ -42,6 +42,11 @@ def overlay_points(viewer, region, count):
         mask = read_segment(region)
     else:
         raise ValueError("Select an overlay.")
+    return mask, matrix
+
+
+def overlay_points(viewer, region, count):
+    mask, matrix = overlay_grid(viewer, region)
     return distribute_points(mask, matrix, count)
 
 
@@ -103,13 +108,20 @@ class OverlayPreview:
         for name in ("Draft contour", "Expansion (includes draft)", "Margin only (expansion minus draft)"):
             self.region.addItem(name)
         inputs.addWidget(self.region, 1)
-        inputs.addWidget(qt.QLabel("Count"))
+        self.auto = qt.QCheckBox("Auto count")
+        self.auto.setChecked(True)
+        inputs.addWidget(self.auto)
         self.count = qt.QSpinBox()
         self.count.setRange(1, MAX_POINTS)
         self.count.setValue(8)
+        self.count.setSuffix(" targets")
         inputs.addWidget(self.count)
         self.preview = qt.QPushButton("Preview")
         inputs.addWidget(self.preview)
+        self.timer = qt.QTimer(self.box)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.generate)
+        self.setup_spot_controls(layout)
         self.actions = qt.QWidget()
         layout.addWidget(self.actions)
         self.buttons = qt.QHBoxLayout(self.actions)
@@ -131,13 +143,100 @@ class OverlayPreview:
         self.preview.clicked.connect(self.generate)
         self.index.valueChanged.connect(self.jump)
         clear.clicked.connect(self.clear)
-        self.region.currentIndexChanged.connect(self.clear)
+        self.region.currentIndexChanged.connect(self.settings_changed)
+        self.auto.toggled.connect(self.clear)
         self.count.valueChanged.connect(self.clear)
         for check in viewer.session_checks:
             check.toggled.connect(self.clear)
         viewer.session_bar.visibilityChanged.connect(self.refresh)
         self.clear()
         self.refresh()
+
+    def setup_spot_controls(self, layout):
+        self.options = qt.QWidget()
+        layout.addWidget(self.options)
+        controls = qt.QVBoxLayout(self.options)
+        controls.setContentsMargins(0, 0, 0, 0)
+
+        dimensions = qt.QHBoxLayout()
+        controls.addLayout(dimensions)
+
+        def diameter(label, value):
+            dimensions.addWidget(qt.QLabel(label))
+            spin = qt.QDoubleSpinBox()
+            spin.setDecimals(2)
+            spin.setRange(0.1, 500)
+            spin.setSuffix(" mm")
+            spin.setSingleStep(0.5)
+            spin.setValue(value)
+            spin.setKeyboardTracking(False)
+            dimensions.addWidget(spin)
+            spin.valueChanged.connect(self.settings_changed)
+            return spin
+
+        # Representative single-module FWHM at 50 mm in ER-00015 Rev A, Table 3.
+        self.width = diameter("Width", 8)
+        self.length = diameter("Length", 34)
+        dimensions.addWidget(qt.QLabel("Long axis"))
+        self.axis = qt.QComboBox()
+        for direction in ("Left / right", "Front / back", "Head / foot"):
+            self.axis.addItem(direction)
+        self.axis.setToolTip("Assumed direction in image RAS coordinates, independent of transducer pose.")
+        dimensions.addWidget(self.axis, 1)
+        self.axis.currentIndexChanged.connect(self.settings_changed)
+
+        spacing = qt.QHBoxLayout()
+        controls.addLayout(spacing)
+        spacing.addWidget(qt.QLabel("Linear overlap"))
+        self.overlap = qt.QSpinBox()
+        self.overlap.setRange(0, 99)
+        self.overlap.setSuffix("%")
+        self.overlap.setValue(60)
+        self.overlap.setKeyboardTracking(False)
+        self.overlap.setToolTip("Grid step = full diameter × (1 − overlap). Extra points close gaps off the grid.")
+        self.overlap.valueChanged.connect(self.settings_changed)
+        spacing.addWidget(self.overlap)
+        self.show_spot = qt.QCheckBox("Show selected spot")
+        self.show_spot.setChecked(True)
+        self.show_spot.toggled.connect(self.update_shape)
+        spacing.addWidget(self.show_spot)
+        spacing.addStretch(1)
+        note = qt.QLabel("Starting dimensions use 1×155 kHz FWHM. The 2×155 kHz field is unverified.")
+        note.setWordWrap(True)
+        controls.addWidget(note)
+
+    def settings_changed(self, *args):
+        # A live preview follows edits. Clearing it or leaving the module cancels pending work.
+        active = self.points is not None or self.timer.isActive()
+        self.clear()
+        if self.auto.checked and active:
+            self.timer.start(350)
+
+    def diameters(self):
+        widths = np.full(3, self.width.value, dtype=float)
+        widths[self.axis.currentIndex] = self.length.value
+        return widths
+
+    def proposal(self):
+        region = self.region.currentIndex
+        if not self.auto.checked:
+            return overlay_points(self.viewer, region, self.count.value), 0
+        mask, matrix = overlay_grid(self.viewer, region)
+        return ellipsoid_fill(mask, matrix, self.diameters(), self.overlap.value)
+
+    def describe(self, extra, phantom):
+        if self.auto.checked:
+            step = self.diameters() * (1 - self.overlap.value / 100)
+            pitch = " × ".join(f"{v:.3g}" for v in step)
+            count = len(self.points)
+            noun = "target" if count == 1 else "targets"
+            text = (f"{count} {noun}  ·  {count - extra} on grid + {extra} to fill gaps\n"
+                    f"R/A/S step {pitch} mm. Covers all selected voxel centres geometrically.")
+        else:
+            text = "Green markers show geometric centres only. No field coverage estimate."
+        if not phantom:
+            text += " Preview only. Batch placement requires a marked phantom session."
+        self.status.setText(text)
 
     def cleanup(self):
         self.clear()
@@ -152,9 +251,13 @@ class OverlayPreview:
         for obj, tag in self.observers:
             obj.RemoveObserver(tag)
         self.observers.clear()
-        self.points = None
+        self.timer.stop()
+        self.points = self.markers = None
+        self.options.setVisible(self.auto.checked)
+        self.count.setVisible(not self.auto.checked)
         self.actions.hide()
-        self.status.setText("Phantom geometry only. Point count does not predict field overlap or coverage.")
+        self.status.setText("Preview to calculate the count from the selected mask and estimated spot."
+                            if self.auto.checked else "Manual count distributes centres by mask volume.")
         model, self.model = self.model, None
         if model and model.GetScene() and not slicer.mrmlScene.IsClosing():
             display = model.GetDisplayNode()
@@ -178,20 +281,22 @@ class OverlayPreview:
                     if region in (i, 2):
                         check.setChecked(True)
                 self.viewer.restore_review_pair()
-                self.points = overlay_points(self.viewer, region, self.count.value)
+                self.points, extra = self.proposal()
                 self.draw()
                 for node in (*self.viewer.overlay_nodes, self.viewer.draft_node):
                     tag = node.AddObserver(vtk.vtkCommand.ModifiedEvent, self.clear)
                     self.observers.append((node, tag))
                 self.index.setRange(1, len(self.points))
                 self.index.setSuffix(f" of {len(self.points)}")
-                self.index.setValue(1)
-                self.jump(1)
+                initial = 1
+                if self.auto.checked:
+                    distance = np.linalg.norm(self.points - self.points.mean(axis=0), axis=1)
+                    initial = int(distance.argmin()) + 1
+                self.index.setValue(initial)
+                self.jump(initial)
                 phantom = is_phantom(self.viewer.logic.getParameterNode().loaded_session)
                 self.add.setEnabled(phantom)
-                self.status.setText(
-                    "Green markers show geometric centres only. No field coverage estimate."
-                    if phantom else "Preview only. Batch placement requires a marked phantom session.")
+                self.describe(extra, phantom)
                 self.actions.show()
         except Exception as exc:
             self.clear()
@@ -212,7 +317,7 @@ class OverlayPreview:
                         or self.planning._vf_interaction_in_progress):
                     raise ValueError("Finish manual placement or virtual fitting before adding targets.")
                 region = self.region.currentIndex
-                current = overlay_points(self.viewer, region, self.count.value)
+                current, _ = self.proposal()
                 if not self.model or not self.model.GetScene() or not np.array_equal(current, self.points):
                     raise ValueError("The overlay or preview changed. Preview the points again.")
                 added = append_targets(params.loaded_session, current, region)
@@ -235,7 +340,31 @@ class OverlayPreview:
 
     def jump(self, index):
         if self.points is not None and 1 <= index <= len(self.points):
+            self.update_shape()
             slicer.vtkMRMLSliceNode.JumpAllSlices(slicer.mrmlScene, *self.points[index - 1])
+
+    def update_shape(self, *args):
+        """Show one estimated ellipsoid at the indexed centre without adding a scene target."""
+        if self.points is None or not self.model:
+            return
+        if not self.auto.checked or not self.show_spot.checked:
+            self.model.SetAndObservePolyData(self.markers)
+            return
+        transform = vtk.vtkTransform()
+        transform.Translate(*self.points[self.index.value - 1])
+        transform.Scale(*self.diameters())
+        sphere = vtk.vtkSphereSource()
+        sphere.SetRadius(0.5)
+        sphere.SetThetaResolution(48)
+        sphere.SetPhiResolution(33)
+        shape = vtk.vtkTransformPolyDataFilter()
+        shape.SetTransform(transform)
+        shape.SetInputConnection(sphere.GetOutputPort())
+        combined = vtk.vtkAppendPolyData()
+        combined.AddInputData(self.markers)
+        combined.AddInputConnection(shape.GetOutputPort())
+        combined.Update()
+        self.model.SetAndObservePolyData(combined.GetOutput())
 
     def draw(self):
         """Use a single non-pickable model so even a one-point preview stays out of fitting."""
@@ -245,7 +374,7 @@ class OverlayPreview:
         data = vtk.vtkPolyData()
         data.SetPoints(centres)
         sphere = vtk.vtkSphereSource()
-        sphere.SetRadius(1.25)
+        sphere.SetRadius(0.65 if self.auto.checked else 1.25)
         glyphs = vtk.vtkGlyph3D()
         glyphs.SetInputData(data)
         glyphs.SetSourceConnection(sphere.GetOutputPort())
@@ -254,7 +383,8 @@ class OverlayPreview:
         self.model = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "Overlay preview")
         self.model.SetSaveWithScene(False)
         self.model.SetSelectable(False)
-        self.model.SetAndObservePolyData(glyphs.GetOutput())
+        self.markers = glyphs.GetOutput()
+        self.model.SetAndObservePolyData(self.markers)
         self.model.CreateDefaultDisplayNodes()
         display = self.model.GetDisplayNode()
         display.SetSaveWithScene(False)
