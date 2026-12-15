@@ -1056,6 +1056,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.ui.loadedObjectsView.setColumnWidth(1, 150)
         self.ui.loadProtocolButton.clicked.connect(self.onLoadProtocolPressed)
         self.ui.loadVolumeButton.clicked.connect(self.onLoadVolumePressed)
+        self.setup_registered_overlay()
         self.ui.loadFiducialsButton.clicked.connect(self.onLoadFiducialsPressed)
         self.ui.loadTransducerButton.clicked.connect(self.onLoadTransducerPressed)
         self.ui.loadPhotoscanButton.clicked.connect(self.onLoadPhotoscanPressed)
@@ -1112,6 +1113,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.update_loadSubjectButton_enabled()
 
     def on_subject_changed(self, subject: Optional["openlifu.db.Subject"] = None):
+        self.unload_registered_pair(None)
         self.logic.clear_session()
 
         self.update_subject_status()
@@ -1188,6 +1190,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         if not new_session:
             return False
 
+        self.unload_registered_pair(None)
         self.logic.clear_session(clean_up_scene=True)
         self.logic.load_session(self.logic.subject.id, new_session.id)
         return True
@@ -1218,6 +1221,90 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         if filepath:
 
             self.logic.load_transducer_from_file(filepath)
+
+    def setup_registered_overlay(self):
+        self.overlay_nodes = ()
+        box = qt.QGroupBox("Registered MR / CT")
+        form = qt.QFormLayout(box)
+        self.overlay_mr = qt.QComboBox()
+        self.overlay_ct = qt.QComboBox()
+        self.overlay_opacity = qt.QSlider(qt.Qt.Horizontal)
+        self.overlay_opacity.setRange(0, 100)
+        self.overlay_opacity.setValue(35)
+        self.overlay_opacity.valueChanged.connect(self.adjust_overlay)
+        form.addRow("MR", self.overlay_mr)
+        form.addRow("CT", self.overlay_ct)
+        form.addRow("CT opacity", self.overlay_opacity)
+        self.overlay_load = qt.QPushButton("Load registered pair")
+        self.overlay_load.clicked.connect(self.load_registered_pair)
+        self.overlay_clear = qt.QPushButton("Unload pair")
+        self.overlay_clear.clicked.connect(self.unload_registered_pair)
+        form.addRow(self.overlay_clear, self.overlay_load)
+        self.overlay_status = qt.QLabel("Select two registered NIfTI volumes on the same grid.")
+        self.overlay_status.setWordWrap(True)
+        form.addRow(self.overlay_status)
+        self.ui.volumesCollapsibleButton.layout().insertWidget(0, box)
+        self.reset_overlay_controls()
+
+    def reset_overlay_controls(self):
+        self.overlay_nodes = ()
+        self.overlay_load.setEnabled(True)
+        self.overlay_clear.setEnabled(False)
+        self.overlay_opacity.setEnabled(False)
+        self.overlay_mr.setEnabled(True)
+        self.overlay_ct.setEnabled(True)
+        self.overlay_status.setText("Select two registered NIfTI volumes on the same grid.")
+
+    def adjust_overlay(self, percent):
+        if len(self.overlay_nodes) != 2:
+            return
+        mr, ct = self.overlay_nodes
+        for layer in slicer.util.getNodesByClass("vtkMRMLSliceCompositeNode"):
+            if layer.GetBackgroundVolumeID() == mr.GetID() and layer.GetForegroundVolumeID() == ct.GetID():
+                layer.SetForegroundOpacity(percent / 100.0)
+
+    @display_errors
+    def load_registered_pair(self, checked=False):
+        from OpenLIFULib.registered_overlay import load_pair
+        from OpenLIFULib.session_load_cache import batch_table_updates
+
+        if self.logic.getParameterNode().loaded_session is not None:
+            raise ValueError("Close the active session before reviewing a pair.")
+        if self.overlay_nodes:
+            raise ValueError("Unload the current pair before loading another.")
+        ids = [combo.currentData for combo in (self.overlay_mr, self.overlay_ct)]
+        if not all(ids) or ids[0] == ids[1]:
+            raise ValueError("Select a different volume for each modality.")
+        db = get_cur_db()
+        records = [db.get_volume_info(self.logic.subject.id, vid) for vid in ids]
+        with batch_table_updates():
+            self.overlay_nodes = load_pair(records, assign_openlifu_metadata_to_volume_node)
+        self.overlay_load.setEnabled(False)
+        self.overlay_clear.setEnabled(True)
+        self.overlay_opacity.setEnabled(True)
+        self.overlay_mr.setEnabled(False)
+        self.overlay_ct.setEnabled(False)
+        mr, ct = self.overlay_nodes
+        slicer.app.layoutManager().setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)
+        slicer.util.setSliceViewerLayers(background=mr, foreground=ct,
+                                         foregroundOpacity=self.overlay_opacity.value / 100.0)
+        slicer.util.resetSliceViews()
+        bounds = [0.0] * 6
+        mr.GetRASBounds(bounds)
+        center = [(bounds[i] + bounds[i+1]) / 2 for i in (0, 2, 4)]
+        slicer.vtkMRMLSliceNode.JumpAllSlices(slicer.mrmlScene, *center)
+        self.overlay_status.setTextFormat(qt.Qt.PlainText)
+        self.overlay_status.setText(
+            f"MR {ids[0]} / CT {ids[1]}. Grids match. Check anatomical alignment in all three views."
+        )
+
+    def unload_registered_pair(self, checked=False):
+        for node in self.overlay_nodes:
+            if node.GetScene():
+                slicer.mrmlScene.RemoveNode(node)
+        self.reset_overlay_controls()
+        if checked is not None and self.logic.subject is not None:
+            self.update_volumes_table(self.logic.subject, get_cur_db())
 
     @display_errors
     def onLoadVolumePressed(self) -> None:
@@ -1372,6 +1459,10 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         else:
             volume_ids = db.get_volume_ids(subject.id)
 
+        selectors = () if self.overlay_nodes else (self.overlay_mr, self.overlay_ct)
+        for combo in selectors:
+            combo.clear()
+            combo.addItem("Select volume", "")
         self.ui.volumesTableWidget.clearContents()
         self.ui.volumesTableWidget.setRowCount(0)
         self.ui.volumesTableWidget.setRowCount(len(volume_ids))
@@ -1394,6 +1485,8 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         for row, volume_id in enumerate(volume_ids):
             # volume info
             volume_info = db.get_volume_info(subject.id, volume_id)
+            for combo in selectors:
+                combo.addItem(f"{volume_info['name']} ({volume_id})", volume_id)
             self.ui.volumesTableWidget.setItem(row, 0, qt.QTableWidgetItem(volume_info["name"]))
             self.ui.volumesTableWidget.setItem(row, 1, qt.QTableWidgetItem(volume_info["id"]))
             self.ui.volumesTableWidget.setItem(row, 2, qt.QTableWidgetItem(infer_format(str(volume_info["data_abspath"]))))
@@ -1505,6 +1598,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
 
     def onSceneStartClose(self, caller, event) -> None:
         """Called just before the scene is closed."""
+        self.reset_overlay_controls()
         # Parameter node will be reset, do not use it anymore
         self.setParameterNode(None)
 

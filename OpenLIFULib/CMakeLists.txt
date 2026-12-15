@@ -10,6 +10,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/user_account_mode_util.py
   OpenLIFULib/lazyimport.py
   OpenLIFULib/parameter_node_utils.py
+  OpenLIFULib/registered_overlay.py
   OpenLIFULib/session.py
   OpenLIFULib/session_load_cache.py
   OpenLIFULib/transducer.py
