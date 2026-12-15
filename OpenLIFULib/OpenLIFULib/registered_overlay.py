@@ -66,3 +66,60 @@ def load_pair(records, assign_metadata):
         for node in nodes:
             slicer.mrmlScene.RemoveNode(node)
         raise
+
+
+def review_mask_folder(mr_path):
+    """Keep derived masks outside the database, keyed to the exact reference file."""
+    import hashlib
+
+    root = Path(slicer.app.slicerHome) / "Profile" / "ReviewMasks"
+    if not root.is_dir():
+        return None
+    with Path(mr_path).open("rb") as stream:
+        folder = root / hashlib.file_digest(stream, "sha256").hexdigest()
+    return folder if folder.is_dir() else None
+
+
+def read_draft_mask(path, reference):
+    import nibabel as nib
+
+    image = nib.load(str(path))
+    if image.header.get_xyzt_units()[0] != "mm" or not (
+        image.header["sform_code"] or image.header["qform_code"]
+    ):
+        raise ValueError("Draft mask requires an explicit transform in millimetres.")
+    check_grid(*node_grid(reference), image.shape, image.affine)
+    values = np.asarray(image.dataobj)
+    if values.dtype.kind not in "ui" or values.min() != 0 or values.max() != 1:
+        raise ValueError("Expected a nonempty binary draft mask.")
+    return np.ascontiguousarray(values.T, dtype=np.uint8)
+
+
+def load_draft_segments(folder, mr):
+    """Show the two saved masks without changing the source volumes or creating targets."""
+    inner = read_draft_mask(folder / "lesion.nii.gz", mr)
+    outer = read_draft_mask(folder / "expanded.nii.gz", mr)
+    if np.any(inner > outer):
+        raise ValueError("The expanded mask does not contain the original contour.")
+    node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "Draft contours (review only)")
+    try:
+        node.SetSaveWithScene(False)
+        node.SetReferenceImageGeometryParameterFromVolumeNode(mr)
+        node.CreateDefaultDisplayNodes()
+        display = node.GetDisplayNode()
+        display.SetVisibility3D(False)
+        display.SetOpacity2DFill(0.15)
+        display.SetOpacity2DOutline(1.0)
+        ids = []
+        for name, color, mask in (
+            ("Draft contour", (1.0, 0.52, 0.05), inner),
+            ("Draft expansion", (0.0, 0.92, 1.0), outer),
+        ):
+            sid = node.GetSegmentation().AddEmptySegment("", name, color)
+            slicer.util.updateSegmentBinaryLabelmapFromArray(mask, node, sid, mr)
+            ids.append(sid)
+        display.SetSegmentOpacity2DFill(ids[1], 0.0)
+        return node, ids
+    except Exception:
+        slicer.mrmlScene.RemoveNode(node)
+        raise
