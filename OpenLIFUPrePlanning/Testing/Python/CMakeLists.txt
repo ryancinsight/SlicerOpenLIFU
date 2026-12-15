@@ -1,2 +1,3 @@
 slicer_add_python_unittest(SCRIPT OverlaySamplingTest.py)
 slicer_add_python_unittest(SCRIPT OverlayPreviewTest.py)
+slicer_add_python_unittest(SCRIPT SteeringGeometryTest.py)
