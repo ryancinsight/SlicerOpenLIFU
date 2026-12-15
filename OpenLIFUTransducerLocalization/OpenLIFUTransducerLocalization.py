@@ -36,6 +36,7 @@ from slicer.parameterNodeWrapper import parameterNodeWrapper
 from slicer.util import VTKObservationMixin
 
 # OpenLIFULib imports
+from OpenLIFULib.session_load_cache import defer_table_refresh
 from OpenLIFULib import (
     OpenLIFUAlgorithmInputWidget,
     SlicerOpenLIFUPhotoscan,
@@ -2231,6 +2232,8 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
 
     def updateInputOptions(self):
         """Update the algorithm input options"""
+        if defer_table_refresh(self.updateInputOptions):
+            return
 
         # This function is triggered everytime a node is added/removed from the scene. We don't want to 
         # update these settings while the wizard is in progress

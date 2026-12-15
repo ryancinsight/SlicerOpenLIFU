@@ -1,13 +1,27 @@
+from contextlib import contextmanager
 from typing import List, TYPE_CHECKING, Optional
 import numpy as np
 import slicer
 from slicer import vtkMRMLMarkupsFiducialNode
 from OpenLIFULib.lazyimport import openlifu_lz
+from OpenLIFULib.session_load_cache import batch_table_updates
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor, get_xxx2ras_matrix
 
 if TYPE_CHECKING:
     import openlifu
     from OpenLIFULib.transducer import SlicerOpenLIFUTransducer
+
+@contextmanager
+def batch_target_updates():
+    """Refresh views and target selectors once, keeping individual MRML events."""
+    scene = slicer.mrmlScene
+    with batch_table_updates():
+        scene.StartState(scene.BatchProcessState)
+        try:
+            yield
+        finally:
+            scene.EndState(scene.BatchProcessState)
+
 
 def get_target_candidates() -> List[vtkMRMLMarkupsFiducialNode]:
     """Get all fiducial nodes that could be considered openlifu targets, i.e. sonication targets.
@@ -44,6 +58,8 @@ def openlifu_point_to_fiducial(point : "openlifu.Point") -> vtkMRMLMarkupsFiduci
     position = get_xxx2ras_matrix(point.dims) @ position
     position = get_xx2mm_scale_factor(point.units) * position
 
+    # Slicer does not automatically create display nodes during a scene batch.
+    fiducial_node.CreateDefaultDisplayNodes()
     target_display_node = fiducial_node.GetDisplayNode()
     target_display_node.SetSelectedColor(point.color)
     fiducial_node.SetLocked(True)
