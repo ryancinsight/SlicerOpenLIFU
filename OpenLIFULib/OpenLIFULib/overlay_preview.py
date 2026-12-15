@@ -174,16 +174,13 @@ class OverlayPreview:
             spin.valueChanged.connect(self.settings_changed)
             return spin
 
-        # Representative single-module FWHM at 50 mm in ER-00015 Rev A, Table 3.
-        self.width = diameter("Width", 8)
-        self.length = diameter("Length", 34)
-        dimensions.addWidget(qt.QLabel("Long axis"))
-        self.axis = qt.QComboBox()
-        for direction in ("Left / right", "Front / back", "Head / foot"):
-            self.axis.addItem(direction)
-        self.axis.setToolTip("Assumed direction in image RAS coordinates, independent of transducer pose.")
-        dimensions.addWidget(self.axis, 1)
-        self.axis.currentIndexChanged.connect(self.settings_changed)
+        # The phantom estimate is expressed as full widths in the RAS frame.
+        self.x_mm = diameter("X (L/R)", 8)
+        self.y_mm = diameter("Y (A/P)", 8)
+        self.z_mm = diameter("Z (S/I)", 11.25)
+        self.half_lengths = qt.QLabel()
+        self.half_lengths.setWordWrap(True)
+        controls.addWidget(self.half_lengths)
 
         spacing = qt.QHBoxLayout()
         controls.addLayout(spacing)
@@ -201,7 +198,7 @@ class OverlayPreview:
         self.show_spot.toggled.connect(self.update_shape)
         spacing.addWidget(self.show_spot)
         spacing.addStretch(1)
-        note = qt.QLabel("Starting dimensions use 1×155 kHz FWHM. The 2×155 kHz field is unverified.")
+        note = qt.QLabel("Phantom estimate only. The 2×155 kHz field is unverified.")
         note.setWordWrap(True)
         controls.addWidget(note)
 
@@ -213,9 +210,8 @@ class OverlayPreview:
             self.timer.start(350)
 
     def diameters(self):
-        widths = np.full(3, self.width.value, dtype=float)
-        widths[self.axis.currentIndex] = self.length.value
-        return widths
+        """Full left-right, anterior-posterior and superior-inferior spans in mm."""
+        return np.array([self.x_mm.value, self.y_mm.value, self.z_mm.value])
 
     def proposal(self):
         region = self.region.currentIndex
@@ -253,6 +249,8 @@ class OverlayPreview:
         self.observers.clear()
         self.timer.stop()
         self.points = self.markers = None
+        half = " × ".join(f"{r:g}" for r in self.diameters() / 2)
+        self.half_lengths.setText(f"Full diameters above. Half-lengths (X/Y/Z)   {half} mm")
         self.options.setVisible(self.auto.checked)
         self.count.setVisible(not self.auto.checked)
         self.actions.hide()
