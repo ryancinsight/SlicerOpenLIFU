@@ -1,0 +1,123 @@
+"""Synthetic Slicer tests. No subject data, fitting, approval or disk writes."""
+from types import SimpleNamespace as Obj
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import qt
+import slicer
+
+from OpenLIFULib.phantom_coverage import PhantomCoverage, pattern_points, world_pose
+
+
+class PhantomCoverageTest(unittest.TestCase):
+    def setUp(self):
+        def add(kind):
+            node = slicer.mrmlScene.AddNewNodeByClass(kind)
+            self.addCleanup(slicer.mrmlScene.RemoveNode, node)
+            return node
+
+        def parent():
+            widget = qt.QWidget()
+            qt.QVBoxLayout(widget)
+            self.addCleanup(widget.deleteLater)
+            return widget
+
+        self.fit, self.tracked = [add("vtkMRMLTransformNode") for _ in range(2)]
+        self.volume = add("vtkMRMLScalarVolumeNode")
+        self.target = add("vtkMRMLMarkupsFiducialNode")
+        self.target.AddControlPoint(0, 0, 50)
+        for key, value in (("targetID", self.target.GetName()), ("sessionID", "test"), ("approvalStatus", "0")):
+            self.fit.SetAttribute("VF:" + key, value)
+        self.fit.SetAttribute("isVirtualFitResult", "1")
+        self.fit.SetName("Plan fixture")
+        self.preview = Obj(points=np.array([[0., 0, 50], [19.5, 0, 50], [21, 0, 50]]),
+                           viewer=Obj(overlay_nodes=[self.volume]))
+        array = Obj(transducer=Obj(transducer=Obj(units="mm", id="fixture")))
+        from openlifu.bf.focal_patterns.wheel import Wheel
+        self.wheel = Wheel()
+        self.session = Obj(volume_node=self.volume, target_nodes=[self.target],
+                           session=Obj(session=Obj(attrs={"phantom": True})),
+                           get_transducer=lambda: array, get_session_id=lambda: "test",
+                           get_affiliated_photoscan_ids=lambda: ["scan"],
+                           get_protocol=lambda: Obj(protocol=Obj(focal_pattern=self.wheel)))
+        params = Obj(loaded_session=self.session)
+        mock = patch("OpenLIFULib.phantom_coverage.get_openlifu_data_parameter_node", return_value=params)
+        mock.start()
+        self.addCleanup(mock.stop)
+        self.inputs = {"Photoscan": Obj(id="scan"), "Volume": self.volume, "Transducer": array}
+        planning = Obj(ui=Obj(permissionsWidget1=parent()), overlay_preview=self.preview,
+                       algorithm_input_widget=Obj(get_current_data=lambda: {"Target": self.target}))
+        loc = Obj(ui=Obj(permissionsWidget=parent()), _running_wizard=False,
+                  algorithm_input_widget=Obj(get_current_data=lambda: self.inputs),
+                  _virtual_fit_transform_for_tracking=self.fit,
+                  logic=Obj(get_transducer_tracking_result_node=lambda *args: self.tracked,
+                            get_transducer_tracking_approval=lambda _: False))
+        self.controller = PhantomCoverage(planning, loc)
+        self.addCleanup(self.controller.clear)
+        self.a, self.b = self.controller.panels
+
+    def display(self):
+        self.controller.refresh()
+        self.assertEqual(self.a.status.text, self.b.status.text)
+        return self.a.status.text
+
+    def test_before_after_and_limit_edits(self):
+        pose = np.eye(4)
+        pose[0, 3] = -3
+        slicer.util.updateTransformMatrixFromArray(self.tracked, pose)
+        text = self.display()
+        self.assertIn("2/3 centres", text)
+        self.assertIn("1/3 full patterns", text)
+        self.assertIn("1/3 centres", text)
+        self.assertIn("lost 1", text)
+        self.assertIn("3.00 mm", text)
+        self.assertIn("unapproved", text)
+        self.b.spins[0].setValue(26)
+        self.assertEqual(self.a.spins[0].value, 26)
+        self.assertIn("3/3 full patterns", self.display())
+        self.a.spins[1].setValue(120)
+        self.assertIn("unavailable", self.display())
+        self.assertNotIn("/3 centres", self.a.status.text)
+        self.controller.edit(None)
+        self.assertIn("2/3 centres", self.display())
+        self.assertEqual(self.fit.GetAttribute("VF:approvalStatus"), "0")
+
+    def test_rotation_refresh_and_session_isolation(self):
+        self.display()
+        self.controller.timer.stop()
+        slicer.util.updateTransformMatrixFromArray(self.tracked, np.diag([-1., 1, -1, 1]))
+        self.assertTrue(self.controller.timer.isActive())
+        text = self.display()
+        self.assertIn("0/3 centres", text)
+        self.assertIn("Axis tilt 180.00", text)
+        self.inputs["Photoscan"] = Obj(id="other")
+        self.assertNotIn("Axis tilt", self.display())
+        self.preview.points = None
+        self.assertIn("1/1 centres", self.display())
+        self.target.SetNthControlPointPosition(0, 30, 0, 50)
+        self.assertTrue(self.controller.timer.isActive())
+        self.assertIn("0/1 centres", self.display())
+        self.fit.SetAttribute("VF:sessionID", "other")
+        self.assertNotIn("0/1 centres", self.display())
+        self.session.session.session.attrs["phantom"] = False
+        self.assertEqual(self.display(), "")
+        self.assertFalse(self.controller.observers)
+
+    def test_unsaved_manual_target_is_counted(self):
+        self.preview.points = None
+        self.assertIn("1/1 centres", self.display())
+        extra = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode")
+        self.addCleanup(slicer.mrmlScene.RemoveNode, extra)
+        extra.AddControlPoint(30, 0, 50)
+        self.assertNotIn(extra, self.session.target_nodes)
+        self.assertIn("1/2 centres", self.display())
+        extra.SetNthControlPointPosition(0, 0, 0, 50)
+        self.assertIn("2/2 centres", self.display())
+
+    def test_invalid_transform_and_unsupported_pattern_units(self):
+        slicer.util.updateTransformMatrixFromArray(self.fit, np.diag([1., 1, 2, 1]))
+        with self.assertRaises(ValueError):
+            world_pose(self.fit, Obj(units="mm"))
+        self.assertIn("unavailable", self.display())
+        self.assertIsNone(pattern_points(self.wheel, self.preview.points, "m"))
