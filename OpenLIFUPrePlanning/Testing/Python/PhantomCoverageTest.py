@@ -236,6 +236,104 @@ class PhantomCoverageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "could not be reproduced"):
                 exclusions(self.session)
 
+    def test_automatic_no_pass_visibility_and_failure(self):
+        from OpenLIFULib.ear_screen import (KEY, AirVoxels, OrbitalVoxels, registered_regions)
+
+        attrs = self.session.session.session.attrs
+        attrs[KEY] = {"left": [[-12, -4, -3], [-7, 5, 8]], "right": [[6, -4, -3], [13, 5, 8]]}
+        self.assertEqual(registered_regions(self.session), (None, None))
+        attrs["review_ct_id"] = "test-ct"
+        labels = np.zeros((10, 3, 6), np.uint8)
+        labels[1, 1, 2], labels[8, 1, 4] = 1, 2
+        air = AirVoxels(np.minimum(labels, 1), np.eye(4))
+        orbits = OrbitalVoxels(labels, np.eye(4), [0, 1, 0])
+        from OpenLIFULib.phantom_coverage import blocked_centres
+        text, blocked = blocked_centres(air, np.array([[1, 1, 2]]), [self.target], ("air",))
+        self.assertTrue(blocked)
+        self.assertIn(self.target.GetName(), text)
+        self.assertIn("#2", blocked_centres(air, np.array([[0, 0, 0], [1, 1, 2]]), [], ("air",))[0])
+        viewer = Obj(ct_ears=Obj(build_regions=lambda session: (air, orbits)))
+        ears = self.controller.ears
+        with patch.object(slicer.util, "getModuleWidget", return_value=viewer):
+            ears.refresh(self.session, True)
+            self.assertTrue(ears.air.model.GetScene() and ears.orbits.model.GetScene())
+            ears.air.buttons[1].setChecked(False)
+            ears.refresh(self.session, True)
+            self.assertIsNone(ears.air.model)
+            self.assertFalse(ears.air.buttons[0].checked)
+            self.assertTrue(ears.orbits.model.GetScene())
+            self.assertEqual(registered_regions(self.session), (air, orbits))
+            viewer.ct_ears.build_regions = lambda session: (None, None)
+            with self.assertRaisesRegex(ValueError, "Missing CT"):
+                ears.refresh(self.session, True)
+            self.assertIsNone(ears.orbits.model)
+            attrs["phantom"] = False
+            self.assertEqual(registered_regions(self.session), (None, None))
+
+    def test_no_pass_cache_tracks_pair_revisions(self):
+        from OpenLIFULib.ct_ear_review import CTEarReview
+
+        ct = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode")
+        self.addCleanup(slicer.mrmlScene.RemoveNode, ct)
+        for node in (self.volume, ct):
+            slicer.util.updateVolumeFromArray(node, np.zeros((5, 3, 8), np.int16))
+        viewer = Obj(overlay_nodes=(self.volume, ct), session_bar=qt.QToolBar(),
+                     session_pair=True, draft_folder=None)
+        self.addCleanup(viewer.session_bar.deleteLater)
+        review = CTEarReview(viewer)
+        labels = np.zeros((8, 3, 5), np.uint8)
+        labels[0, 0, 0], labels[-1, -1, -1] = 1, 2
+        with patch("OpenLIFULib.ear_landmarks.find_ear_candidates"), patch(
+                "OpenLIFULib.orbit_regions.segment_orbits", return_value=(labels, [0, 1, 0])), patch(
+                "OpenLIFULib.ct_air.segment_air", return_value=np.minimum(labels, 1)) as air:
+            regions = review.build_regions(self.session)
+            self.assertIs(review.build_regions(self.session), regions)
+            air.assert_called_once()
+            self.volume.GetImageData().Modified()
+            self.assertIsNot(review.build_regions(self.session), regions)
+            air.side_effect = ValueError("bad volume")
+            ct.GetImageData().Modified()
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "bad volume"):
+                    review.build_regions(self.session)
+            self.assertEqual(air.call_count, 3)
+            ct.SetOrigin(15, 0, 0)
+            with self.assertRaisesRegex(ValueError, "Grid corners"):
+                review.build_regions(self.session)
+
+    def test_no_pass_grid_recovers_after_transform_removed(self):
+        from OpenLIFULib.ct_ear_review import CTEarReview
+        from OpenLIFULib.ear_screen import KEY
+
+        ct = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode")
+        self.addCleanup(slicer.mrmlScene.RemoveNode, ct)
+        for node in (self.volume, ct):
+            slicer.util.updateVolumeFromArray(node, np.zeros((5, 3, 8), np.int16))
+        viewer = self.preview.viewer
+        viewer.session_bar = qt.QToolBar()
+        self.addCleanup(viewer.session_bar.deleteLater)
+        viewer.overlay_nodes, viewer.session_pair = (self.volume, ct), True
+        viewer.ct_ears = CTEarReview(viewer)
+        attrs = self.session.session.session.attrs
+        attrs["review_ct_id"] = "test-ct"
+        attrs[KEY] = {"left": [[-12, -4, -3], [-7, 5, 8]], "right": [[6, -4, -3], [13, 5, 8]]}
+        labels = np.zeros((8, 3, 5), np.uint8)
+        labels[0, 0, 0], labels[-1, -1, -1] = 1, 2
+        c = self.controller
+        c.set_active(True, localization=True)
+        with patch.object(slicer.util, "getModuleWidget", return_value=viewer), patch.object(
+                c, "report", return_value="ready"), patch("OpenLIFULib.ear_landmarks.find_ear_candidates"), patch(
+                "OpenLIFULib.orbit_regions.segment_orbits", return_value=(labels, [0, 1, 0])), patch(
+                "OpenLIFULib.ct_air.segment_air", return_value=np.minimum(labels, 1)):
+            ct.SetAndObserveTransformNodeID(self.tracked.GetID())
+            self.assertIn("Coverage unavailable", self.display())
+            self.assertIsNone(c.ears.orbits.model)
+            c.timer.stop()
+            ct.SetAndObserveTransformNodeID(None)
+            self.assertTrue(c.timer.isActive())
+            self.assertEqual(self.display(), "ready")
+            self.assertIsNotNone(c.ears.orbits.model)
+
     def test_shape_regeneration_and_marker_independence(self):
         from OpenLIFULib.ct_ear_review import CTEarReview
 

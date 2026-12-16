@@ -33,6 +33,22 @@ def difference_text(planned, localized):
     return f"Origin shift {shift:.2f} mm   ·   Rotation {rotation:.2f}°   ·   Axis tilt {tilt:.2f}°"
 
 
+def blocked_centres(mask, points, nodes, labels):
+    """Report matching centres without modifying the session or preview."""
+    hits = mask.membership(points)
+    descriptions = []
+    for label, row in zip(labels, hits):
+        indices = np.flatnonzero(row)
+        names = [nodes[i].GetName() if nodes else f"#{i+1}" for i in indices[:4]]
+        if len(indices) > 4:
+            names.append(f"+{len(indices)-4} more")
+        text = f"{label} {len(indices)}"
+        if names:
+            text += " (" + ", ".join(names) + ")"
+        descriptions.append(text)
+    return " · ".join(descriptions), bool(hits.any())
+
+
 def summary(limits, xyz, foci):
     margins = limits.margins(xyz)
     inside = margins >= 0
@@ -427,7 +443,7 @@ class PhantomCoverage:
             lines.append("Ear clearance unchecked · no paired ear exclusions supplied.")
         else:
             if screen.shapes:
-                source = session.session.session.attrs[SHAPES].split(":")[0]
+                source = session.session.session.attrs.get(SHAPES, "automatic").split(":")[0]
                 kind = "masks"
                 lines.append(f"Partial {source} ear masks · anatomy beyond scan edges is unknown.")
                 counts = screen.shapes.counts(points)
@@ -437,9 +453,16 @@ class PhantomCoverage:
                 counts = [int(np.count_nonzero(((points >= low) & (points <= high)).all(axis=1)))
                           for low, high in screen.boxes]
             lines.append("Housing and straight-path bounds only. Acoustic exposure is unknown.")
-            lines.append(f"Centres in {kind} · left {counts[0]}, right {counts[1]}")
+            lines.append(f"Centres in ear {kind} · left {counts[0]}, right {counts[1]}")
+            if screen.air:
+                air, in_air = blocked_centres(screen.air, points, nodes, ("air",))
+                eyes, in_orbit = blocked_centres(screen.orbits, points, nodes, ("left orbit", "right orbit"))
+                lines.append("CT air (pink) and draft orbits (cyan) block paths and housing. "
+                             "Housing directly in front of either orbit is excluded too.")
+                lines.append(f"Centres in {air} · {eyes}")
+                counts = [*counts, in_air, in_orbit]
             if any(counts):
-                lines.append("Check the ear exclusions and targets. Moving the array cannot resolve this overlap.")
+                lines.append("Check the no-pass regions and targets. Moving the array cannot resolve this overlap.")
             if "Planned" not in poses:
                 wrapper = session.get_transducer()
                 transform = wrapper.transform_node
@@ -526,6 +549,10 @@ class PhantomCoverage:
             text = "Waiting for localization to finish."
         else:
             try:
+                if self.active and "review_ct_id" in session.session.session.attrs:
+                    for image in self.planning.overlay_preview.viewer.overlay_nodes:
+                        self.watch(image, image.ImageDataModifiedEvent, image.TransformModifiedEvent,
+                                   vtk.vtkCommand.ModifiedEvent)
                 self.ears.refresh(session, self.active and (self.group_fit or self.in_localization))
                 text = self.report(session)
             except (ValueError, RuntimeError) as exc:
