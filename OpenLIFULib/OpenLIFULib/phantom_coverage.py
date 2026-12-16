@@ -10,7 +10,7 @@ from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
 from OpenLIFULib.ear_review import EarReview
 from OpenLIFULib.ear_screen import NoPassingPose, SHAPES, session_screen
 from OpenLIFULib.overlay_preview import is_phantom
-from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose
+from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose, propose_reference, target_keys
 from OpenLIFULib.rejection_display import RejectionDisplay
 from OpenLIFULib.steering_display import SteeringDisplay
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, pose_difference, rigid_pose
@@ -133,6 +133,12 @@ class PhantomCoverage:
         row.addRow("Fit scope", self.scope)
         self.scope_row.hide()
         fit_layout.insertWidget(1, self.scope_row)
+        self.reference_note = qt.QLabel()
+        self.reference_note.setTextFormat(qt.Qt.PlainText)
+        self.reference_note.setWordWrap(True)
+        self.reference_note.hide()
+        fit_layout.insertWidget(2, self.reference_note)
+        self.added_reference = None
         self.mode = None
         self.scope.currentIndexChanged.connect(self.change_scope)
         self.single_text = planning.ui.virtualfitButton.text
@@ -290,6 +296,8 @@ class PhantomCoverage:
         self.display.clear()
         self.cache.clear()
         self.rejected.clear()
+        self.added_reference = None
+        self.reference_note.hide()
         self.required.clear()
         self.proposal = None
         self.message = ""
@@ -418,6 +426,25 @@ class PhantomCoverage:
             self.message = f"Placement unavailable. {exc}"
         self.refresh()
 
+    def search_reference(self, *args):
+        try:
+            session = self.action_session()
+            review = self.rejected.review
+            if self.mode != "all" or not review or not self.planning.ui.virtualfitButton.isEnabled():
+                raise ValueError("Use the all-target search first.")
+            self.stop_observing()
+            points, _, nodes = self.targets(session)
+            with BusyCursor():
+                proposal = propose_reference(session, points, nodes, self.limits(), review)
+            self.rejected.clear()
+            self.message = ""
+            self.proposal = proposal
+            self.list_placements()
+            self.display.key = "Proposal"
+        except Exception as exc:
+            self.message = f"Reference unavailable. {exc}"
+        self.refresh()
+
     def use_fit(self, *args):
         try:
             session = self.action_session()
@@ -427,7 +454,9 @@ class PhantomCoverage:
             if list(get_transducer_tracking_result_nodes_in_scene(session_id=session.get_session_id())):
                 raise ValueError("Localization already exists. Keep the measured pose and compare coverage.")
             with BusyCursor():
-                append_fit(self.planning, session, self.proposal, get_target_candidates(), self.limits())
+                proposal = self.proposal
+                fit = append_fit(self.planning, session, proposal, get_target_candidates(), self.limits())
+                self.added_reference = (fit, proposal) if proposal.reference else None
                 self.display.key = "Planned"
             self.mode = "single"
             self.discard()
@@ -441,6 +470,8 @@ class PhantomCoverage:
         self.find.setEnabled(bool(len(points)))
         review = self.rejected.review
         if ((self.proposal and not self.proposal.matches(session, points))
+                or (self.proposal and self.proposal.reference
+                    and (self.proposal.target_keys != target_keys(nodes) or self.proposal.limits != limits))
                 or (review and not review.matches(session, points, limits))):
             self.discard()
             self.message = "Targets or inputs changed. Find a placement again."
@@ -449,6 +480,20 @@ class PhantomCoverage:
             return "Preview an overlay or add session targets to check coverage."
         poses = {key: (label, pose) for key, label, pose in self.placements(session)}
         lines = [f"{source}  ·  {len(points)} centres"]
+        reference = self.proposal and self.proposal.reference
+        planned_reference = None
+        if self.added_reference and self.mode != "preview":
+            fit, previous = self.added_reference
+            if (fit.GetScene() == slicer.mrmlScene and previous.target_keys == target_keys(nodes)
+                    and previous.limits == limits and previous.matches(session, points)):
+                if ("Planned" in poses and fit == self.localization._virtual_fit_transform_for_tracking
+                        and np.allclose(previous.pose, poses["Planned"][1], atol=1e-6, rtol=0)):
+                    planned_reference = previous
+                    if self.mode == "single":
+                        self.reference_note.setText(previous.ear_report)
+                        self.reference_note.show()
+            else:
+                self.added_reference = None
         screen = session_screen(session, points)
         if screen is None:
             lines.append("Ear clearance unchecked · no paired ear exclusions supplied.")
@@ -490,7 +535,9 @@ class PhantomCoverage:
             axis = ", ".join(f"{v:.3f}" for v in self.proposal.pose[:3, 2])
             lines.append(f"Array origin in RAS ({origin}) mm   ·   +Z direction ({axis})")
             lines.append("Adding keeps existing fits. Approval applies only to the reference target.")
-            if len(self.proposal.choices) == 1:
+            if reference:
+                lines.append("The all-target search is still blocked. Coverage below is steering only.")
+            elif len(self.proposal.choices) == 1:
                 lines.append("No full-pattern minimum available for these candidates and pattern.")
             elif self.proposal.selected == 0:
                 bounds = self.proposal.choices[1].bounds.preview_limits()
@@ -512,9 +559,11 @@ class PhantomCoverage:
             foci = self.pattern(session, key, xyz)
             text, inside[key] = summary(limits, xyz, foci)
             lines.append(f"{key}  ·  {label}\n{text}")
-            if screen is not None:
+            if key == "Planned" and planned_reference:
+                lines.append(planned_reference.ear_report)
+            elif screen is not None and not (key == "Proposal" and reference):
                 lines.append(screen.describe(pose))
-            if foci is not None:
+            if foci is not None and not (key == "Proposal" and reference):
                 bounds = PatternBounds.from_foci(foci)
                 self.required[key] = bounds.preview_limits()
                 lines.append(bounds_text(bounds, len(points) * foci.shape[1]))
@@ -559,6 +608,7 @@ class PhantomCoverage:
         self.sync_scope(session)
         if self.mode != old_mode:
             self.discard()
+        self.reference_note.hide()
         self.find.setEnabled(False)
         self.use.setEnabled(False)
         if self.localization._running_wizard:
@@ -584,6 +634,7 @@ class PhantomCoverage:
                 logging.exception("Unable to compare phantom placements")
                 text = "Coverage unavailable. Check the session inputs."
         self.dismiss.setVisible(bool(self.proposal or self.message))
+        self.use.setText("Add reference fit" if self.proposal and self.proposal.reference else "Add as virtual fit")
         self.use.setVisible(bool(self.proposal))
         self.placements_box.setVisible(bool(self.proposal and len(self.proposal.choices) > 1))
         if self.message:

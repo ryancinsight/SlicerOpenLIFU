@@ -7,6 +7,7 @@ import slicer
 from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
 from OpenLIFULib.ear_screen import NoPassingPose, registered_phantom, session_screen
 from OpenLIFULib.lazyimport import openlifu_lz, threadpoolctl_lz
+from OpenLIFULib.reference_fit import Reference, check_reference, find_reference
 from OpenLIFULib.rejected_sites import Rejections, inspect_rejections
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, rigid_pose
@@ -33,6 +34,8 @@ class Proposal:
     source: tuple
     selected: int = 0
     ear_report: str = ""
+    reference: Reference | None = None
+    target_keys: tuple = ()
 
     @property
     def pose(self):
@@ -48,6 +51,7 @@ class RejectionReview:
     limits: Envelope
     source: tuple
     result: Rejections
+    poses: np.ndarray | None = None
 
     def matches(self, session, points, limits):
         return (self.limits == limits and np.array_equal(self.points, points)
@@ -244,7 +248,8 @@ def propose(session, points, limits):
                 mesh = session.get_transducer().body_model_node.GetPolyData()
                 result = inspect_rejections(screen, poses, array.get_standoff_transform_in_units("mm"),
                                             vtk_to_numpy(mesh.GetPoints().GetData()), limits)
-                exc.review = RejectionReview(points.copy(), limits, source_key(session, points), result)
+                exc.review = RejectionReview(points.copy(), limits, source_key(session, points), result,
+                                             np.stack(poses))
             except (ValueError, RuntimeError, AttributeError, TypeError) as error:
                 exc.args = (f"{exc}\nSite review unavailable. {error}",)
         raise
@@ -252,13 +257,71 @@ def propose(session, points, limits):
     return Proposal(points.copy(), choices, len(poses), limits, source_key(session, points), ear_report=report)
 
 
+def _housing(session):
+    import vtk
+    from vtk.util.numpy_support import vtk_to_numpy
+
+    body = session.get_transducer().body_model_node
+    if body is None or body.GetScene() != slicer.mrmlScene or not body.GetPolyData():
+        raise ValueError("Missing transducer housing.")
+    triangulate = vtk.vtkTriangleFilter()
+    triangulate.SetInputData(body.GetPolyData())
+    triangulate.PassLinesOff()
+    triangulate.PassVertsOff()
+    triangulate.Update()
+    mesh = triangulate.GetOutput()
+    if not mesh.GetNumberOfPolys():
+        raise ValueError("Missing surface triangles.")
+    faces = vtk_to_numpy(mesh.GetPolys().GetData()).reshape(-1, 4)
+    if np.any(faces[:, 0] != 3):
+        raise ValueError("Unable to triangulate the housing.")
+    return vtk_to_numpy(mesh.GetPoints().GetData()).copy(), faces[:, 1:].copy()
+
+
+def target_keys(nodes):
+    return tuple((node.GetID(), node.GetName()) for node in nodes)
+
+
+def propose_reference(session, points, nodes, limits, review):
+    if (not registered_phantom(session) or not nodes or len(points) != len(nodes)
+            or any(node.GetParentTransformNode() for node in nodes) or not review or review.poses is None
+            or not review.matches(session, points, limits)):
+        raise ValueError("Run the all-target search on untransformed phantom targets first.")
+    keys = target_keys(nodes)
+    screen = session_screen(session, points)
+    options = session.get_protocol().protocol.virtual_fit_options
+    stand = session.get_transducer().transducer.transducer.get_standoff_transform_in_units("mm")
+    with threadpoolctl_lz().threadpool_limits(limits=1):
+        result = find_reference(screen, review.poses, stand, *_housing(session), limits, options)
+    name = keys[result.anchor][1]
+    label = f"Reference only · {name}"
+    report = (f"{label} · {len(result.indices)}/{len(points)} individually screened patterns. "
+              f"Roll {result.roll}° before standoff. Closed housing, aperture, steering and straight paths checked. "
+              "Other targets receive no fit.")
+    if result.truncated:
+        report += " Search stopped at the detailed housing check limit."
+    return Proposal(points.copy(), [Placement(label, result.pose.copy())], len(review.poses), limits,
+                    review.source, ear_report=report, reference=result, target_keys=keys)
+
+
 def append_fit(planning, session, proposal, nodes, limits):
     """Explicit handoff to the native workflow. Preserve existing fits and their approvals."""
+    if any(node.GetScene() != slicer.mrmlScene or node.GetNumberOfControlPoints() != 1
+           or node.GetNthControlPointPositionStatus(0) != node.PositionDefined for node in nodes):
+        raise ValueError("Use defined, single-point targets in the current scene.")
     points = np.array([node.GetNthControlPointPositionWorld(0) for node in nodes])
     if not len(nodes) or not proposal.matches(session, points):
         raise ValueError("Targets or fitting inputs changed. Find a placement again.")
     screen = session_screen(session, points)
-    if screen is not None and screen.conflicts(proposal.pose).any():
+    reference = proposal.reference
+    if reference is not None:
+        if (not registered_phantom(session) or screen is None or not screen.air or not screen.orbits
+                or not screen.shapes or limits != proposal.limits or target_keys(nodes) != proposal.target_keys
+                or not np.array_equal(proposal.pose, reference.pose)):
+            raise ValueError("Reference inputs changed. Run the search again.")
+        with threadpoolctl_lz().threadpool_limits(limits=1):
+            check_reference(screen, reference, *_housing(session), limits, session.get_protocol().protocol.virtual_fit_options)
+    elif screen is not None and screen.conflicts(proposal.pose).any():
         raise ValueError("Possible housing or path overlap with a no-pass region.")
     if any(n.GetParentTransformNode() for n in nodes):
         raise ValueError("Native virtual fitting requires untransformed targets.")
@@ -266,7 +329,7 @@ def append_fit(planning, session, proposal, nodes, limits):
     if not inside.any():
         raise ValueError("No target centres are inside this envelope.")
     distance = np.linalg.norm(points - np.median(points, axis=0), axis=1)
-    anchor = nodes[int(np.argmin(np.where(inside, distance, np.inf)))]
+    anchor = nodes[reference.anchor if reference else int(np.argmin(np.where(inside, distance, np.inf)))]
     target_id = anchor.GetName()
     if sum(n.GetName() == target_id for n in nodes) != 1:
         raise ValueError("Give the reference target a unique name first.")
@@ -283,6 +346,8 @@ def append_fit(planning, session, proposal, nodes, limits):
         LPS_TO_RAS @ proposal.pose, transducer.transducer.transducer, "mm")
     try:
         fit = add_virtual_fit_result(transform, target_id, session_id, approval_status=False, rank=rank)
+        if reference:
+            fit.SetAttribute("DisplayName", f"Reference fit {rank} · {target_id} only")
         transducer.move_node_into_transducer_sh_folder(fit)
         planning.updateVirtualFitResultsTable()
         planning.setCurrentVirtualFitSelection(fit)
