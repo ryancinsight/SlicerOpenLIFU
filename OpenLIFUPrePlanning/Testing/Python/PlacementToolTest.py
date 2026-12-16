@@ -1,0 +1,157 @@
+"""Exercise placement state transitions without a running view or a real database."""
+from contextlib import nullcontext
+from types import SimpleNamespace as Obj
+import unittest
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import vtk
+
+from OpenLIFULib import placement_tool as module
+from OpenLIFULib.placement_region import Fill, PlacementRegion
+
+
+class PlacementToolTest(unittest.TestCase):
+    def setUp(self):
+        t = self.tool = module.PlacementTool.__new__(module.PlacementTool)
+        t.save = MagicMock(enabled=False)
+        t.save.setEnabled.side_effect = lambda value: setattr(t.save, "enabled", value)
+        t.status, t.readout, t.open = MagicMock(), MagicMock(), MagicMock()
+        t.paint, t.check = MagicMock(), MagicMock()
+        t.paint.isActive.return_value = False
+        t.drag = MagicMock(dragging=False)
+        t.solid = MagicMock()
+        t.solid.overlaps.return_value = False
+        t.transform = vtk.vtkTransform()
+        t.body = vtk.vtkTransformPolyDataFilter()
+        t.body.SetTransform(t.transform)
+        self.cube = vtk.vtkCubeSource()
+        t.body.SetInputConnection(self.cube.GetOutputPort())
+        t.models = {name: MagicMock() for name in ("Array", "Inside", "Outside", "Envelope", "Spots")}
+        t.pose = None
+        t.screen = Obj(radius=1.)
+        t.options = Obj(steering_limits=[[-30, 30], [-30, 30], [-50, 50]],
+                        transducer_steering_center_distance=60, units="mm")
+        t.radius, t.near, t.far = Obj(value=10.), Obj(value=30.), Obj(value=110.)
+        t.widths, t.overlap = [Obj(value=x) for x in (8., 8., 11.25)], Obj(value=60.)
+        self.grid = np.eye(4)
+        self.grid[2, 3] = 60
+        self.mask = np.ones((3, 4, 20), dtype=np.uint8)
+        t.region = PlacementRegion(self.mask, self.grid)
+        t.choice = Obj(currentIndex=1)
+        t.region_index = 1
+
+    def test_drag_invalidation_housing_and_recovery(self):
+        t = self.tool
+        t.changed(np.eye(4))
+        self.assertFalse(t.save.enabled)
+        t.draw()
+        for key in ("Envelope", "Inside", "Outside"):
+            mesh = t.models[key].SetAndObservePolyData.call_args.args[0]
+            self.assertGreater(mesh.GetNumberOfPoints(), 0)
+        t.check_housing()
+        self.assertTrue(t.save.enabled)
+        t.solid.overlaps.return_value = True
+        t.changed(np.eye(4))
+        t.draw()
+        t.check_housing()
+        self.assertFalse(t.save.enabled)
+        self.assertIn("Housing", t.status.setText.call_args.args[0])
+        t.near.value = 120
+        t.schedule()
+        t.draw()
+        self.assertIn("depth", t.status.setText.call_args.args[0])
+        t.near.value = 30
+        t.solid.overlaps.return_value = False
+        t.schedule()
+        t.draw()
+        t.check_housing()
+        self.assertTrue(t.save.enabled)
+        t.failed("Miss")
+        self.assertIsNone(t.pose)
+        self.assertFalse(t.save.enabled)
+        t.models["Envelope"].GetDisplayNode().SetVisibility.assert_called_with(False)
+
+    def test_changed_source_or_mask_blocks_writes(self):
+        t = self.tool
+        t.volume = object()
+        t.viewer = Obj(logic=Obj(subject=Obj(id="subject")))
+        t.db = MagicMock()
+        t.available = lambda: True
+        t.key, t.sample = "same", t.region.points[:1]
+        session = Obj(session=Obj(session=Obj(subject_id="subject")), volume_node=t.volume)
+        t.coverage = Obj(action_session=lambda: session)
+        with patch.object(module, "get_cur_db", return_value=t.db), \
+                patch.object(module, "source_key", return_value="new") as key, \
+                patch.object(module, "overlay_grid", return_value=(self.mask, self.grid)):
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                t.checked_source()
+            key.return_value = t.key
+            self.mask[0, 0, 0] = 0
+            with self.assertRaisesRegex(ValueError, "overlay changed"):
+                t.checked_source()
+            t.db.write_session.assert_not_called()
+
+    def test_only_explicit_save_uses_screened_intersection(self):
+        t = self.tool
+        source = object()
+        t.db = object()
+        t.checked_source = lambda: source
+        t.changed(np.eye(4))
+        t.draw()
+        t.check_housing()
+        fill = Fill(np.array([[0., 0., 60.]]), 4, 240, 100, 83)
+        with patch.object(module, "BusyCursor", nullcontext), \
+                patch.object(t.region, "distribute", return_value=fill) as distribute, \
+                patch.object(module, "save_placement", return_value=Obj(id="new")) as save:
+            t.drag.dragging = True
+            t.populate()
+            save.assert_not_called()
+            t.drag.dragging = False
+            t.populate()
+            t.populate()
+            distribute.assert_called_once()
+            save.assert_called_once()
+            self.assertIs(save.call_args.args[3], fill)
+            self.assertEqual(save.call_args.args[4:7], (1, [8., 8., 11.25], 60.))
+            self.assertIn("83.0%", t.status.setText.call_args.args[0])
+            t.open.show.assert_called_once()
+
+    def test_open_rechecks_session_after_confirmation(self):
+        t = self.tool
+        t.volume, t.db = object(), MagicMock()
+        t.saved = Obj(id="new", subject_id="subject", name="Saved", volume_id="mr",
+                      transducer_id="model", protocol_id="protocol",
+                      attrs={module.PLACEMENT: {"source_session": "old"}})
+        t.db.load_session.return_value = t.saved
+        t.viewer = MagicMock()
+        t.viewer.logic.subject.id = "subject"
+        session = MagicMock(volume_node=t.volume)
+        session.get_subject_id.return_value = "subject"
+        session.get_session_id.return_value = "old"
+        t.coverage = Obj(action_session=lambda: session)
+        t.stop = MagicMock()
+
+        def switch(*args):
+            session.get_session_id.return_value = "other"
+            return True
+
+        with patch.object(module, "get_cur_db", return_value=t.db), \
+                patch.object(module, "get_user_account_mode_state", return_value=False), \
+                patch.object(module, "slicer") as app:
+            app.util.confirmYesNoDisplay.side_effect = switch
+            t.open_saved()
+            app.util.confirmYesNoDisplay.assert_called_once()
+            self.assertIn("session changed", app.util.errorDisplay.call_args.args[0])
+            t.stop.assert_not_called()
+            t.viewer.logic.load_session.assert_not_called()
+
+    def test_protocol_access_matches_data(self):
+        protocol = Obj(allowed_roles=["operator"])
+        with patch.object(module, "get_user_account_mode_state", return_value=True), \
+                patch.object(module, "get_current_user", return_value=Obj(roles=["viewer"])) as user:
+            with self.assertRaises(PermissionError):
+                module._check_access(protocol)
+            for role in ("admin", "operator"):
+                user.return_value.roles = [role]
+                module._check_access(protocol)
