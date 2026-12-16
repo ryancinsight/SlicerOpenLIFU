@@ -123,6 +123,49 @@ def select_matching_phantom_target(params, combo, previous):
     return fit, target
 
 
+def field_window_options(session, protocol):
+    """Offer explicit short-source previews only for multi-focus phantom simulations."""
+    if (session is None or session.session.session.attrs.get("phantom") is not True
+            or protocol is None or protocol.focal_pattern.num_foci() <= 1):
+        return ()
+    cycles = round(protocol.pulse.duration * protocol.pulse.frequency)
+    return tuple(n for n in (16, 32) if n < cycles)
+
+
+def field_preview_protocol(session, protocol, cycles):
+    """Change only this computation's simulation options, keeping the protocol pulse intact."""
+    if cycles is None:
+        cycles = protocol.sim_setup.options.get("preview_cycles")
+    if cycles is None:
+        return protocol
+    if type(cycles) is not int or cycles not in field_window_options(session, protocol):
+        raise ValueError("Short previews require a multi-focus phantom session and a longer protocol pulse.")
+    from inspect import signature
+    from openlifu.sim import run_simulation
+    if "preview_cycles" not in signature(run_simulation).parameters:
+        raise ValueError("Install the matching OpenLIFU Dev Python package for short field previews.")
+    options = dict(protocol.sim_setup.options, preview_cycles=cycles)
+    return replace(protocol, sim_setup=replace(protocol.sim_setup, options=options))
+
+
+def field_summary(solution):
+    """Describe the loaded result, independently of the window selected for the next run."""
+    ds = solution.simulation_result
+    text = ["Multi-focus simulation only. The pressure view shows the largest peak negative pressure "
+            "at each voxel across foci. The table reports mean widths across individual foci."]
+    if ds is not None and {"partial_field", "source_cycles", "requested_cycles"} <= set(ds):
+        kind = "Short field preview" if bool(ds.partial_field.any()) else "Full source window"
+        text.append(f"{kind} · {float(ds.source_cycles.min()):.2f} cycles minimum per focus "
+                    f"of {float(ds.requested_cycles.max()):g} requested. Independent bursts.")
+    else:
+        text.append("Legacy result · source window unknown.")
+    if ds is not None and {"pressure_scale_factor", "unscaled_mainlobe_pnp_MPa"} <= set(ds):
+        peaks = ds.unscaled_mainlobe_pnp_MPa
+        text.append(f"Before scaling · {float(peaks.min()):.5f}–{float(peaks.max()):.5f} MPa. "
+                    "The scaled peaks are normalized model values.")
+    return "\n".join(text)
+
+
 def prepare_phantom_protocol(protocol, array, target):
     """Keep the entire array in the grid without editing the session's saved settings.
 
