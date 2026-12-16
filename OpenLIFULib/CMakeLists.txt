@@ -47,9 +47,16 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/install_asset_dialog.py
 )
 
-set(MODULE_PYTHON_RESOURCES
- OpenLIFULib/Resources/python-requirements.txt
-  )
+if(OpenLIFU_DEV_WHEEL)
+  # Keep the wheel beside its requirements for offline reinstallation.
+  set(_resources "${CMAKE_BINARY_DIR}/${Slicer_QTSCRIPTEDMODULES_LIB_DIR}/OpenLIFULib/Resources")
+  get_filename_component(_wheel "${OpenLIFU_DEV_WHEEL}" NAME)
+  configure_file("${OpenLIFU_DEV_WHEEL}" "${_resources}/${_wheel}" COPYONLY)
+  configure_file("${OpenLIFU_REQUIREMENTS}" "${_resources}/python-requirements.txt" COPYONLY)
+  set(MODULE_PYTHON_RESOURCES "")
+else()
+  set(MODULE_PYTHON_RESOURCES OpenLIFULib/Resources/python-requirements.txt)
+endif()
 
 #-----------------------------------------------------------------------------
 slicerMacroBuildScriptedModule(
