@@ -8,7 +8,7 @@ import vtk
 
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
 from OpenLIFULib.ear_review import EarReview
-from OpenLIFULib.ear_screen import session_screen
+from OpenLIFULib.ear_screen import SHAPES, session_screen
 from OpenLIFULib.overlay_preview import is_phantom
 from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose
 from OpenLIFULib.steering_display import SteeringDisplay
@@ -424,14 +424,22 @@ class PhantomCoverage:
         lines = [f"{source}  ·  {len(points)} centres"]
         screen = session_screen(session, points)
         if screen is None:
-            lines.append("Ear clearance unchecked · no paired ear boxes supplied.")
+            lines.append("Ear clearance unchecked · no paired ear exclusions supplied.")
         else:
-            lines.append("Draft ear boxes · housing and straight-path bounds only. Acoustic exposure is unknown.")
-            counts = [int(np.count_nonzero(((points >= low) & (points <= high)).all(axis=1)))
-                      for low, high in screen.boxes]
-            lines.append(f"Centres in boxes · left {counts[0]}, right {counts[1]}")
+            if screen.shapes:
+                source = session.session.session.attrs[SHAPES].split(":")[0]
+                kind = "masks"
+                lines.append(f"Partial {source} ear masks · anatomy beyond scan edges is unknown.")
+                counts = screen.shapes.counts(points)
+            else:
+                kind = "boxes"
+                lines.append("Draft ear boxes")
+                counts = [int(np.count_nonzero(((points >= low) & (points <= high)).all(axis=1)))
+                          for low, high in screen.boxes]
+            lines.append("Housing and straight-path bounds only. Acoustic exposure is unknown.")
+            lines.append(f"Centres in {kind} · left {counts[0]}, right {counts[1]}")
             if any(counts):
-                lines.append("Check the draft bounds and targets. Moving the array cannot move a target out of a box.")
+                lines.append("Check the ear exclusions and targets. Moving the array cannot resolve this overlap.")
             if "Planned" not in poses:
                 wrapper = session.get_transducer()
                 transform = wrapper.transform_node

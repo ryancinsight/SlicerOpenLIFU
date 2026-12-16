@@ -202,6 +202,68 @@ class PhantomCoverageTest(unittest.TestCase):
         self.controller.set_active(False)
         self.assertIsNone(ears.model)
 
+    def test_shape_overlay_and_saved_exclusions(self):
+        from OpenLIFULib.ear_screen import KEY, SHAPES, EarVoxels, exclusions
+
+        c = self.controller
+        ears = c.ears
+        labels = np.zeros((12, 4, 8), np.uint8)
+        labels[:3, 1, 2] = 1
+        labels[-2:, 3, 4] = 2
+        affine = np.array([[0, -2, 0, 5], [1, 0, 0, -4], [0, 0, 3, 2], [0, 0, 0, 1]])
+        shapes = EarVoxels(labels, affine)
+        viewer = self.preview.viewer
+        viewer.ct_ears = Obj(build_shapes=lambda s: (shapes, "CT+MR:test"))
+        attrs = self.session.session.session.attrs
+        attrs[KEY] = {"left": [[-10, -4, -3], [-7, 5, 8]], "right": [[6, -4, -3], [13, 5, 8]]}
+        ears.refresh(self.session, True)
+        old = ears.model
+        with patch.object(c, "action_session", return_value=self.session), patch.object(c, "refresh"), patch(
+                "OpenLIFULib.ear_review.get_openlifu_data_parameter_node", return_value=Obj()):
+            ears.segment_button.click()
+        self.assertNotIn(KEY, attrs)
+        self.assertEqual(attrs[SHAPES], "CT+MR:test")
+        with patch.object(slicer.util, "getModuleWidget", return_value=viewer):
+            ears.refresh(self.session, True)
+            self.assertIsNone(old.GetScene())
+            self.assertFalse(ears.model.GetSelectable())
+            np.testing.assert_allclose(ears.model.GetPolyData().GetBounds(), [-2, 4, -4.5, 7.5, 6.5, 15.5])
+            ears.toggles[1].setChecked(False)
+            ears.refresh(self.session, True)
+            self.assertIsNone(ears.model)
+            self.assertIs(exclusions(self.session), shapes)
+            attrs[SHAPES] = "CT:changed"
+            with self.assertRaisesRegex(ValueError, "could not be reproduced"):
+                exclusions(self.session)
+
+    def test_shape_regeneration_and_marker_independence(self):
+        from OpenLIFULib.ct_ear_review import CTEarReview
+
+        ct = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode")
+        self.addCleanup(slicer.mrmlScene.RemoveNode, ct)
+        for node in (self.volume, ct):
+            slicer.util.updateVolumeFromArray(node, np.zeros((8, 4, 12), np.int16))
+        viewer = Obj(overlay_nodes=(self.volume, ct), session_bar=qt.QToolBar(),
+                     session_pair=True, draft_folder=None)
+        self.addCleanup(viewer.session_bar.deleteLater)
+        review = CTEarReview(viewer)
+        labels = np.zeros((12, 4, 8), np.uint8)
+        labels[0, 0, 0], labels[-1, -1, -1] = 1, 2
+        with patch("OpenLIFULib.ear_landmarks.find_ear_candidates") as detect, patch(
+                "OpenLIFULib.ear_segmentation.segment_ears", return_value=labels) as segment:
+            review.pair, review.key = ("left", "right"), review._inputs(self.session)[2]
+            shapes, signature = review.build_shapes(self.session)
+            detect.assert_not_called()
+            self.assertEqual(segment.call_args.args[2], review.pair)
+            review.clear()
+            self.assertIs(review.build_shapes(self.session)[0], shapes)
+            ct.GetImageData().Modified()
+            self.assertEqual(review.build_shapes(self.session)[1], signature)
+            detect.assert_called_once()
+            ct.SetAndObserveTransformNodeID(self.tracked.GetID())
+            with self.assertRaises(ValueError):
+                review.build_shapes(self.session)
+
     def test_before_after_and_limit_edits(self):
         pose = np.eye(4)
         pose[0, 3] = -3

@@ -199,7 +199,7 @@ def append_fit(planning, session, proposal, nodes, limits):
         raise ValueError("Targets or fitting inputs changed. Find a placement again.")
     screen = session_screen(session, points)
     if screen is not None and screen.conflicts(proposal.pose).any():
-        raise ValueError("Possible housing or path overlap with an ear box.")
+        raise ValueError("Possible housing or path overlap with an ear exclusion.")
     if any(n.GetParentTransformNode() for n in nodes):
         raise ValueError("Native virtual fitting requires untransformed targets.")
     inside = limits.margins(array_points(points, proposal.pose)) >= 0

@@ -4,7 +4,7 @@ import qt
 import slicer
 import vtk
 
-from OpenLIFULib.ear_screen import KEY, SIDES, ear_boxes
+from OpenLIFULib.ear_screen import KEY, SHAPES, SIDES, ear_boxes, exclusions
 from OpenLIFULib.ellipsoid_display import remove_spot_model
 from OpenLIFULib.registered_overlay import read_mr_ears
 from OpenLIFULib.steering_display import make_model
@@ -94,6 +94,27 @@ def edit_bounds(parent, boxes, invalid=False, mr_source=None):
     return result[0] if result else None
 
 
+def shape_mesh(shapes):
+    """Trace the very labels used for screening, padding cropped sides for display."""
+    from vtk.util.numpy_support import numpy_to_vtk
+
+    array = np.pad(shapes.labels.T > 0, 1)
+    image = vtk.vtkImageData()
+    image.SetDimensions(*array.shape[::-1])
+    image.SetOrigin(-1, -1, -1)
+    image.GetPointData().SetScalars(numpy_to_vtk(array.astype(np.uint8).ravel(), deep=True))
+    surface = vtk.vtkFlyingEdges3D()
+    surface.SetInputData(image)
+    surface.SetValue(0, .5)
+    transform = vtk.vtkTransform()
+    transform.SetMatrix(shapes.affine.ravel().tolist())
+    mesh = vtk.vtkTransformPolyDataFilter()
+    mesh.SetTransform(transform)
+    mesh.SetInputConnection(surface.GetOutputPort())
+    mesh.Update()
+    return mesh.GetOutput()
+
+
 class EarReview:
     def __init__(self, coverage):
         self.coverage = coverage
@@ -104,7 +125,7 @@ class EarReview:
             row = qt.QHBoxLayout()
             panel.layout.insertLayout(2, row)
             toggle = qt.QCheckBox("Show draft ear boxes")
-            toggle.setToolTip("Visibility only. Hiding boxes keeps the exclusions active.")
+            toggle.setToolTip("Visibility only. Hiding the contours keeps the exclusions active.")
             toggle.setChecked(True)
             toggle.toggled.connect(self.toggle)
             self.toggles.append(toggle)
@@ -113,6 +134,11 @@ class EarReview:
                 self.edit = qt.QPushButton("Edit ear boxes…")
                 self.edit.clicked.connect(self.change)
                 row.addWidget(self.edit)
+                self.segment_button = qt.QPushButton("Segment ears")
+                self.segment_button.setToolTip("Replace boxes with partial CT ear shapes and any saved MR "
+                                               "ear drafts. Cropped anatomy remains unknown.")
+                self.segment_button.clicked.connect(self.segment)
+                row.addWidget(self.segment_button)
             row.addStretch(1)
 
     def toggle(self, checked):
@@ -122,9 +148,28 @@ class EarReview:
             button.blockSignals(old)
         self.coverage.schedule()
 
+    def segment(self, *args):
+        try:
+            session = self.coverage.action_session()
+            review = self.coverage.planning.overlay_preview.viewer.ct_ears
+            _, signature = review.build_shapes(session)
+            attrs = session.session.session.attrs
+            attrs[SHAPES] = signature
+            attrs.pop(KEY, None)
+            get_openlifu_data_parameter_node().loaded_session = session
+            self.coverage.discard()
+            self.toggle(True)
+            self.coverage.message = ("Using partial ear shapes in place of boxes. Check both sides, "
+                                     "save the session and rerun group fitting. Existing fits are unchanged.")
+        except Exception as exc:
+            self.coverage.message = f"Could not segment ears. {exc}"
+        self.coverage.refresh()
+
     def change(self, *args):
         try:
             session = self.coverage.action_session()
+            if SHAPES in session.session.session.attrs:
+                raise ValueError("This session uses partial ear shapes.")
             try:
                 boxes = ear_boxes(session)
                 invalid = False
@@ -159,19 +204,32 @@ class EarReview:
         remove_spot_model(old)
 
     def refresh(self, session, visible):
+        shaped = SHAPES in session.session.session.attrs
+        self.edit.setVisible(not shaped)
+        self.segment_button.setText("Re-segment ears" if shaped else "Segment ears")
+        for toggle in self.toggles:
+            toggle.setText("Show partial ear shapes" if shaped else "Show draft ear boxes")
         try:
-            boxes = ear_boxes(session)
-        except (TypeError, ValueError):
+            geometry = exclusions(session)
+        except Exception:
             self.clear()
             raise
         for toggle in self.toggles:
-            toggle.setEnabled(boxes is not None)
-        if not visible or boxes is None or not self.toggles[0].checked:
+            toggle.setEnabled(geometry is not None)
+        if not visible or geometry is None or not self.toggles[0].checked:
             self.clear()
             return
-        if self.model and self.model.GetScene() and np.array_equal(boxes, self.rendered):
+        key = geometry.key if shaped else tuple(geometry.flat)
+        if self.model and self.model.GetScene() and self.rendered == key:
             return
         self.clear()
+        if shaped:
+            mesh = shape_mesh(geometry)
+            self.model = make_model("Partial ear shapes · geometry only", (1., .33, .04), .52)
+            self.model.SetAndObservePolyData(mesh)
+            self.rendered = key
+            return
+        boxes = geometry
         mesh = vtk.vtkAppendPolyData()
         for low, high in boxes:
             cube = vtk.vtkCubeSource()
@@ -181,4 +239,4 @@ class EarReview:
         mesh.Update()
         self.model = make_model("Draft ear exclusions · geometry only", (1., .33, .04), .22)
         self.model.SetAndObservePolyData(mesh.GetOutput())
-        self.rendered = boxes.copy()
+        self.rendered = key
