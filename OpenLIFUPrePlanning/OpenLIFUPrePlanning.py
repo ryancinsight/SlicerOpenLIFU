@@ -636,6 +636,11 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
                         self.ui.approveButton.setText("Revoke virtual fit approval")
                         self.ui.approveButton.setToolTip("Revoke virtual fit approval for the selected target")
 
+        if hasattr(self, "coverage"):
+            self.coverage.scope.setEnabled(not self._vf_interaction_in_progress)
+            if self.coverage.group_fit:
+                self.ui.virtualfitButton.setToolTip(self.coverage.find.toolTip)
+
     def onApproveClicked(self):
         
         selected_vf_result = self.getCurrentVirtualFitSelection()
@@ -783,7 +788,10 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
             raise RuntimeError("Cannot find the given node in the virtual fit results table")
         self.ui.virtualFitResultTable.selectRow(selected_item[0].row())
         
-    def onRunAutoFitClicked(self):  
+    def onRunAutoFitClicked(self):
+        if self.coverage.group_fit:
+            self.coverage.search()
+            return
         self.create_virtual_fit_result(auto_fit = True)
     
     def onAddVirtualFitResultClicked(self):

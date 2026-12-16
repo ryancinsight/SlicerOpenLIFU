@@ -52,8 +52,13 @@ class PhantomCoverageTest(unittest.TestCase):
         mock.start()
         self.addCleanup(mock.stop)
         self.inputs = {"Photoscan": Obj(id="scan"), "Volume": self.volume, "Transducer": array}
-        planning = Obj(ui=Obj(permissionsWidget1=parent()), overlay_preview=self.preview,
-                       algorithm_input_widget=Obj(get_current_data=lambda: {"Target": self.target}))
+        ui = Obj(permissionsWidget1=parent(), permissionsWidget2=parent(),
+                 virtualfitButton=qt.QPushButton("Run auto-fitting algorithm"), virtualFitResultsOptions=qt.QWidget())
+        ui.permissionsWidget2.layout().addWidget(ui.virtualfitButton)
+        ui.permissionsWidget2.layout().addWidget(ui.virtualFitResultsOptions)
+        inputs = {"Target": Obj(combo_box=qt.QComboBox(), label=qt.QLabel())}
+        planning = Obj(ui=ui, overlay_preview=self.preview, _vf_interaction_in_progress=False,
+                       algorithm_input_widget=Obj(inputs_dict=inputs, get_current_data=lambda: {"Target": self.target}))
         loc = Obj(ui=Obj(permissionsWidget=parent()), _running_wizard=False,
                   algorithm_input_widget=Obj(get_current_data=lambda: self.inputs),
                   _virtual_fit_transform_for_tracking=self.fit,
@@ -67,6 +72,49 @@ class PhantomCoverageTest(unittest.TestCase):
         self.controller.refresh()
         self.assertEqual(self.a.status.text, self.b.status.text)
         return self.a.status.text
+
+    def test_fit_scope_separates_targets_preview_and_single_fit(self):
+        c = self.controller
+        ui = c.planning.ui
+        node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode")
+        self.addCleanup(slicer.mrmlScene.RemoveNode, node)
+        node.AddControlPoint(4, 1, 50)
+        self.assertIn("/2 centres", self.display())
+        self.assertEqual(c.mode, "all")
+        self.assertIn("All targets (2)", c.scope.currentText)
+        self.assertEqual(self.a.box.parent(), ui.permissionsWidget2)
+        self.assertTrue(ui.virtualFitResultsOptions.isHidden())
+        self.assertIn("all targets", ui.virtualfitButton.text)
+        c.scope.setCurrentIndex(c.scope.findData("preview"))
+        self.assertIn("/3 centres", self.display())
+        self.assertTrue(ui.virtualfitButton.isHidden())
+        c.scope.setCurrentIndex(c.scope.findData("single"))
+        self.assertFalse(c.group_fit)
+        self.assertFalse(ui.virtualFitResultsOptions.isHidden())
+        self.assertTrue(self.a.box.isHidden())
+        self.assertEqual(ui.virtualfitButton.text, "Run auto-fitting algorithm")
+        c.scope.setCurrentIndex(c.scope.findData("all"))
+        self.session.session.session.attrs["phantom"] = False
+        self.display()
+        self.assertFalse(c.group_fit)
+        self.assertTrue(c.scope_row.isHidden())
+        self.assertFalse(ui.virtualFitResultsOptions.isHidden())
+
+    def test_scope_removes_models_except_in_localization(self):
+        c = self.controller
+        c.set_active(True)
+        self.display()
+        self.assertIsNotNone(c.display.envelope)
+        self.assertIsNotNone(c.display.outside)
+        c.scope.setCurrentIndex(c.scope.findData("single"))
+        self.assertIsNone(c.display.envelope)
+        self.assertIsNone(c.display.outside)
+        c.set_active(True, localization=True)
+        self.display()
+        self.assertIsNotNone(c.display.envelope)
+        c.set_active(True)
+        self.display()
+        self.assertIsNone(c.display.envelope)
 
     def test_before_after_and_limit_edits(self):
         pose = np.eye(4)
