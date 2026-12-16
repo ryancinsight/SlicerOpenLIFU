@@ -41,7 +41,9 @@ from OpenLIFULib.util import (
     replace_widget,
 )
 from OpenLIFULib.notifications import notify
-from OpenLIFULib.phantom_simulation import prepare_phantom_protocol, select_matching_phantom_target
+from OpenLIFULib.phantom_simulation import (
+    planner_analysis_table, prepare_phantom_protocol, select_matching_phantom_target,
+)
 
 # These imports are deferred at runtime using openlifu_lz,
 # but are done here for IDE and static analysis purposes
@@ -657,7 +659,8 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         self.clear_solution_analysis_tables()
 
         # Extract the DataFrame with the desired columns
-        df = analysis_openlifu.to_table()[["Param", "Value", "Units", "Status"]]
+        table = planner_analysis_table(analysis_openlifu, get_openlifu_data_parameter_node())
+        df = table[["Param", "Value", "Units", "Status"]]
 
         # Set headers
         self.globalAnalysisTableModel.setHorizontalHeaderLabels(df.columns.tolist())
@@ -863,7 +866,7 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
         if analysis_openlifu is None:
             raise RuntimeError("Cannot check warnings because there is no solution analysis.")
 
-        table = analysis_openlifu.to_table()
+        table = planner_analysis_table(analysis_openlifu, get_openlifu_data_parameter_node())
         return table['_warning'].any()
 
 

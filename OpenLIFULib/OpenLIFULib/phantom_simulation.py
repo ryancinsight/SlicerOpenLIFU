@@ -5,6 +5,37 @@ import math
 import numpy as np
 
 
+def planner_analysis_table(analysis, params):
+    """Expose unavailable phantom estimates instead of giving them a green check."""
+    table = analysis.to_table()
+    session = params.loaded_session
+    if session is None or session.session.session.attrs.get("phantom") is not True:
+        return table
+    from openlifu.plan.param_constraint import PARAM_STATUS_SYMBOLS
+
+    # Match the installed OpenLIFU model_tx_temperature_rise regression domain.
+    # An extrapolation can return a finite number despite being outside this domain.
+    supported = False
+    if params.loaded_solution is not None and analysis.sequence_duration_s is not None:
+        solution = params.loaded_solution.solution.solution
+        power = solution.voltage ** 2 * solution.get_sequence_dutycycle() * np.mean(solution.apodizations)
+        supported = (380000 <= solution.pulse.frequency <= 420000 and 50 <= power <= 500
+                     and 1 <= analysis.sequence_duration_s <= 600)
+    for i, row in table.iterrows():
+        thermal = row["id"] == "estimated_tx_temperature_rise_C"
+        values = row["_value_by_focus"]
+        missing = (not np.isfinite(row["_value"]) or
+                   (values is not None and not np.isfinite(values).all()))
+        if missing or (thermal and not supported):
+            table.at[i, "Value"] = "N/A"
+            if thermal and not supported:
+                table.at[i, "Param"] = "TX temp. out of range"
+            if not row["_error"]:
+                table.at[i, "_warning"] = True
+                table.at[i, "Status"] = PARAM_STATUS_SYMBOLS["warning"]
+    return table
+
+
 def select_matching_phantom_target(params, combo, previous):
     """Follow a new phantom virtual fit once. Keep subsequent manual choices."""
     session = params.loaded_session

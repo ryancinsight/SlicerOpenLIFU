@@ -10,6 +10,51 @@ from openlifu.sim import SimSetup
 from OpenLIFULib.phantom_simulation import prepare_phantom_protocol, select_matching_phantom_target
 
 
+class PhantomAnalysisTest(unittest.TestCase):
+    def setUp(self):
+        import pandas as pd
+        from OpenLIFULib.phantom_simulation import planner_analysis_table
+
+        self.solution = SimpleNamespace(pulse=SimpleNamespace(frequency=155000), voltage=10,
+                                        get_sequence_dutycycle=lambda: 1., apodizations=np.ones((5, 4)))
+        self.attrs = {"phantom": True}
+        self.params = SimpleNamespace(
+            loaded_session=SimpleNamespace(session=SimpleNamespace(session=SimpleNamespace(attrs=self.attrs))),
+            loaded_solution=SimpleNamespace(solution=SimpleNamespace(solution=self.solution)))
+        self.frame = pd.DataFrame([
+            dict(id="estimated_tx_temperature_rise_C", Param="TX", Value="1.0", Status="", _value=1.,
+                 _value_by_focus=None, _warning=False, _error=False),
+            dict(id="mainlobe_pnp_MPa", Param="PNP", Value="0.8", Status="", _value=0.8,
+                 _value_by_focus=[0.8] * 5, _warning=False, _error=False)])
+        self.analysis = SimpleNamespace(sequence_duration_s=10, to_table=lambda: self.frame.copy())
+        self.review = lambda: planner_analysis_table(self.analysis, self.params)
+
+    def test_temperature_outside_domain_or_missing(self):
+        table = self.review()
+        self.assertEqual(table.at[0, "Value"], "N/A")
+        self.assertTrue(table.at[0, "_warning"])
+        self.assertEqual(table.at[1, "Value"], "0.8")
+        self.solution.pulse.frequency = 400000
+        self.assertTrue(self.review().equals(self.frame))
+        self.analysis.sequence_duration_s = 0.1
+        self.assertTrue(self.review().at[0, "_warning"])
+        self.analysis.sequence_duration_s = 10
+        self.solution.voltage = 1
+        self.assertTrue(self.review().at[0, "_warning"])
+        self.solution.voltage = 10
+        self.frame.at[0, "_value"] = np.nan
+        self.assertTrue(self.review().at[0, "_warning"])
+
+    def test_keep_existing_errors_and_nonphantom_table(self):
+        self.frame.at[1, "_value_by_focus"][-1] = np.nan
+        self.assertTrue(self.review().at[1, "_warning"])
+        self.frame.at[1, "_error"] = True
+        self.frame.at[1, "Status"] = "error"
+        self.assertEqual(self.review().at[1, "Status"], "error")
+        self.attrs["phantom"] = False
+        self.assertTrue(self.review().equals(self.frame))
+
+
 class PhantomHandoffTest(unittest.TestCase):
     def setUp(self):
         self.attrs = {"phantom": True}
