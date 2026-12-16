@@ -7,9 +7,8 @@ import slicer
 import vtk
 
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
-from OpenLIFULib.lazyimport import openlifu_lz
 from OpenLIFULib.overlay_preview import is_phantom
-from OpenLIFULib.phantom_placement import append_fit, propose
+from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose
 from OpenLIFULib.steering_display import SteeringDisplay
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, pose_difference, rigid_pose
 from OpenLIFULib.targets import get_target_candidates
@@ -30,21 +29,6 @@ def world_pose(node, transducer):
 def difference_text(planned, localized):
     shift, rotation, tilt = pose_difference(planned, localized)
     return f"Origin shift {shift:.2f} mm   ·   Rotation {rotation:.2f}°   ·   Axis tilt {tilt:.2f}°"
-
-
-def pattern_points(pattern, xyz, units):
-    """Use the installed focal pattern in the array frame, including off-axis spoke tilt."""
-    if (pattern is None or units != "mm" or getattr(pattern, "distance_units", "mm") != "mm"
-            or not 1 <= pattern.num_foci() <= 256 or pattern.num_foci() * len(xyz) > 100000):
-        return None
-    point = openlifu_lz().Point
-    groups = []
-    for row in xyz:
-        foci = pattern.get_targets(point(position=row.copy(), units="mm", dims=("x", "y", "z")))
-        if len(foci) != pattern.num_foci() or any(f.units != "mm" for f in foci):
-            return None
-        groups.append([f.position for f in foci])
-    return np.asarray(groups)
 
 
 def summary(limits, xyz, foci):
@@ -141,8 +125,9 @@ class PhantomCoverage:
         actions = qt.QHBoxLayout()
         panel.layout.insertLayout(2, actions)
         self.find = qt.QPushButton("Find one placement")
-        self.find.setToolTip("Fit the surface around the target median. Rank protocol candidates by "
-                             "centre count, then worst margin. Does not select or approve a fit.")
+        self.find.setToolTip("Search around the target median. Compare the most centres within the entered "
+                             "limits with the smallest radius and shortest depth span for all foci. "
+                             "Does not select or approve a virtual fit.")
         self.find.clicked.connect(self.search)
         actions.addWidget(self.find)
         self.use = qt.QPushButton("Add as virtual fit")
@@ -153,6 +138,13 @@ class PhantomCoverage:
         self.dismiss = qt.QPushButton("Dismiss")
         self.dismiss.clicked.connect(self.discard)
         actions.addWidget(self.dismiss)
+        self.placements_box = qt.QComboBox()
+        self.placements_box.setToolTip("Each row is a separate fixed placement. Minima use all generated "
+                                       "focus positions, independent of the preview limits. Only sampled "
+                                       "placements with every focus in front of the array qualify.")
+        panel.layout.insertWidget(3, self.placements_box)
+        self.placements_box.currentIndexChanged.connect(self.select_placement)
+        self.placements_box.hide()
         self.edit(None)
 
     def edit(self, source):
@@ -268,6 +260,29 @@ class PhantomCoverage:
             self.cache[key] = signature, xyz, pattern_points(pattern, xyz, units)
         return self.cache[key][2]
 
+    def select_placement(self, index):
+        if self.proposal is None or not 0 <= index < len(self.proposal.choices):
+            return
+        self.proposal.selected = index
+        self.display.key = "Proposal"
+        self.message = ""
+        self.refresh()
+
+    def list_placements(self):
+        previous = self.placements_box.blockSignals(True)
+        self.placements_box.clear()
+        for choice in self.proposal.choices:
+            label = choice.name
+            if choice.bounds:
+                limits = choice.bounds.preview_limits()
+                if limits:
+                    label += f"  ·  R {limits.radius:.1f} mm  ·  Z {limits.near:.1f}–{limits.far:.1f} mm"
+                else:
+                    label += "  ·  Beyond preview range"
+            self.placements_box.addItem(label)
+        self.placements_box.setCurrentIndex(self.proposal.selected)
+        self.placements_box.blockSignals(previous)
+
     def discard(self, *args):
         self.proposal = None
         self.message = ""
@@ -298,6 +313,7 @@ class PhantomCoverage:
                 raise ValueError("Preview or add targets first.")
             with BusyCursor():
                 self.proposal = propose(session, points, limits)
+                self.list_placements()
                 self.display.key = "Proposal"
         except Exception as exc:
             self.message = f"Placement unavailable. {exc}"
@@ -334,7 +350,14 @@ class PhantomCoverage:
         if self.proposal:
             poses["Proposal"] = (f"Median search · {self.proposal.count} protocol candidates",
                                  self.proposal.pose)
-            if self.proposal.limits != limits:
+            if len(self.proposal.choices) == 1:
+                lines.append("No full-pattern minimum available for these candidates and pattern.")
+            elif self.proposal.selected == 0:
+                bounds = self.proposal.choices[1].bounds.preview_limits()
+                if bounds:
+                    lines.append(f"Smallest radius among candidates   ·   R {bounds.radius:.1f} mm"
+                                 f"   ·   Z {bounds.near:.1f}–{bounds.far:.1f} mm")
+            if self.proposal.limits != limits and self.proposal.selected == 0:
                 lines.append("Placement held fixed. Search again to rank with these limits.")
         inside = {}
         for key in ("Proposal", "Planned", "Localized"):
@@ -398,6 +421,7 @@ class PhantomCoverage:
                 text = "Coverage unavailable. Check the session inputs."
         self.dismiss.setVisible(bool(self.proposal or self.message))
         self.use.setVisible(bool(self.proposal))
+        self.placements_box.setVisible(bool(self.proposal and len(self.proposal.choices) > 1))
         if self.message:
             text += "\n" + self.message
         for panel in self.panels:

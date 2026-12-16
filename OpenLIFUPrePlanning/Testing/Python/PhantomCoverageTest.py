@@ -7,7 +7,9 @@ import numpy as np
 import qt
 import slicer
 
-from OpenLIFULib.phantom_coverage import PhantomCoverage, pattern_points, world_pose
+from OpenLIFULib.phantom_coverage import PhantomCoverage, world_pose
+from OpenLIFULib.phantom_placement import candidate_bounds, pattern_points, rank_placements
+from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points
 
 
 class PhantomCoverageTest(unittest.TestCase):
@@ -138,6 +140,34 @@ class PhantomCoverageTest(unittest.TestCase):
         self.assertEqual(self.display(), "")
         self.assertFalse(self.controller.observers)
 
+    def test_wheel_extrema_match_exhaustive_native_patterns(self):
+        rng = np.random.default_rng(3)
+        xyz = rng.uniform([-60, -40, 10], [20, 50, 140], size=(454, 3))
+        for center, spokes, radius in ((True, 4, 1), (False, 1, 2.7), (False, 7, 0.25), (True, 3, 6)):
+            self.wheel.center = center
+            self.wheel.num_spokes = spokes
+            self.wheel.spoke_radius = radius
+            exhaustive = PatternBounds.from_foci(pattern_points(self.wheel, xyz, "mm"))
+            self.assertEqual(candidate_bounds(self.wheel, xyz, "mm"), exhaustive)
+        self.assertIsNone(candidate_bounds(self.wheel, xyz, "m"))
+
+    def test_competing_minima_keep_their_own_pose_and_depth(self):
+        vertical = np.eye(4)
+        horizontal = np.array([[0., 0, 1, -45], [0, 1, 0, 0], [-1, 0, 0, 45], [0, 0, 0, 1]])
+        behind = np.diag([-1., 1, -1, 1])
+        points = np.array([[0., 0, 30], [0., 0, 60]])
+        choices = rank_placements(points, [horizontal, behind, vertical], Envelope(), self.wheel, "mm")
+        self.assertEqual(len(choices), 3)
+        self.assertIs(choices[1].pose, vertical)
+        self.assertIs(choices[2].pose, horizontal)
+        for choice in choices[1:]:
+            xyz = array_points(points, choice.pose)
+            foci = pattern_points(self.wheel, xyz, "mm")
+            self.assertEqual(choice.bounds, PatternBounds.from_foci(foci))
+            self.assertTrue((choice.bounds.preview_limits().margins(foci) >= 0).all())
+        self.assertEqual(len(rank_placements(points, [behind], Envelope(), self.wheel, "mm")), 1)
+        self.assertEqual(len(rank_placements(points, [vertical], Envelope(), None, "mm")), 1)
+
     def test_group_fit_uses_median_converts_lps_and_preserves_options(self):
         from OpenLIFULib.phantom_placement import propose
         from OpenLIFULib.steering_geometry import Envelope
@@ -145,8 +175,8 @@ class PhantomCoverageTest(unittest.TestCase):
         from openlifu import Transducer
 
         options = VirtualFitOptions()
-        transducer = Transducer()
-        self.session.get_protocol = lambda: Obj(protocol=Obj(virtual_fit_options=options))
+        transducer = Transducer(units="mm")
+        self.session.get_protocol = lambda: Obj(protocol=Obj(virtual_fit_options=options, focal_pattern=self.wheel))
         self.session.get_transducer = lambda: Obj(transducer=Obj(transducer=transducer))
         slicer.util.updateVolumeFromArray(self.volume, np.zeros((2, 3, 4)))
         skin = Obj(GetParentTransformNode=lambda: None, GetID=lambda: "mesh",
@@ -161,7 +191,19 @@ class PhantomCoverageTest(unittest.TestCase):
             self.assertGreater(fit.call_args.kwargs["options"].top_n_candidates, options.top_n_candidates)
             self.assertEqual(options.top_n_candidates, 4)
             self.assertEqual(result.pose[0, 3], 10)
+            self.assertEqual(len(result.choices), 3)
+            self.display()  # Establish the session before assigning a search result.
+            self.controller.proposal = result
+            self.controller.list_placements()
+            self.controller.set_active(True)
+            self.controller.placements_box.setCurrentIndex(1)
+            self.assertEqual(result.selected, 1)
+            self.assertEqual(self.controller.display.key, "Proposal")
+            self.assertEqual(result.choices[1].bounds.preview_limits(), self.controller.required["Proposal"])
             self.assertTrue(result.matches(self.session, self.preview.points))
+            self.wheel.spoke_radius += 0.1
+            self.assertFalse(result.matches(self.session, self.preview.points))
+            self.wheel.spoke_radius -= 0.1
             self.assertFalse(result.matches(self.session, self.preview.points + 1))
             self.volume.SetOrigin(1, 0, 0)
             self.assertFalse(result.matches(self.session, self.preview.points))
