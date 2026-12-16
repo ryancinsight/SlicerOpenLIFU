@@ -1224,6 +1224,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
 
     def setup_registered_overlay(self):
         from OpenLIFULib.target_shapes import TargetShapes
+        from OpenLIFULib.ct_ear_review import CTEarReview
 
         self.overlay_nodes = ()
         box = qt.QGroupBox("Registered MR / CT")
@@ -1271,6 +1272,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.session_restore = qt.QPushButton("Show MR / CT")
         self.session_restore.clicked.connect(self.restore_review_pair)
         self.session_bar.addWidget(self.session_restore)
+        self.ct_ears = CTEarReview(self)
         self.ear_check = qt.QCheckBox("MR ears · partial")
         self.ear_check.setToolTip("Draft outer ears from the registered MR. Positions may differ on CT. "
                                   "Visibility does not change the exclusion boxes or target regions.")
@@ -1342,6 +1344,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
             self.overlay_opacity.setEnabled(True)
             self.overlay_status.setTextFormat(qt.Qt.PlainText)
             self.overlay_status.setText(f"Session MR {session.volume_id} / CT {ct_id}. Use the review toolbar.")
+            self.ct_ears.action.setVisible(session.attrs.get("phantom") is True)
             ears = (session.attrs.get("phantom") is True and folder is not None
                     and (folder / "mr_ears.nii.gz").is_file())
             for action in self.ear_actions:
@@ -1418,6 +1421,8 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.target_shapes.clear()
         self.session_pair = False
         self.session_bar.hide()
+        self.ct_ears.clear()
+        self.ct_ears.action.setVisible(False)
         self.ear_node = None
         self.ear_ids = ()
         self.ear_check.setChecked(False)
@@ -1773,6 +1778,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
 
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
+        self.ct_ears.clear()
         self.target_shapes.clear()
         self.removeObservers()
 

@@ -52,6 +52,62 @@ class RegisteredOverlayTest(unittest.TestCase):
                 load_pair(records, lambda *_: None)
             self.assertEqual(before, slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLScalarVolumeNode"))
 
+    def test_ct_landmarks_are_temporary_and_phantom_only(self):
+        from types import SimpleNamespace as Obj
+        import qt
+
+        from OpenLIFULib.ct_ear_review import CTEarReview
+        from OpenLIFULib.ear_landmarks import EarCandidate
+        from OpenLIFULib.targets import get_target_candidates
+
+        toolbar = qt.QToolBar()
+        self.addCleanup(toolbar.deleteLater)
+        mr, ct = [slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode") for _ in range(2)]
+        for node in (mr, ct):
+            slicer.util.updateVolumeFromArray(node, np.zeros((12, 18, 20), dtype=np.float32))
+            self.addCleanup(slicer.mrmlScene.RemoveNode, node)
+        attrs = {"phantom": True}
+        session = Obj(volume_node=mr, session=Obj(session=Obj(attrs=attrs)))
+        viewer = Obj(session_bar=toolbar, session_pair=True, overlay_nodes=(mr, ct),
+                     logic=Obj(getParameterNode=lambda: Obj(loaded_session=session)),
+                     restore_review_pair=lambda: None)
+        review = CTEarReview(viewer)
+        review.action.setVisible(True)
+        self.addCleanup(review.clear)
+        left = EarCandidate(np.array([2., 6., 6.]), np.array([[1., 5., 6.]]), None)
+        right = EarCandidate(np.array([12., 6., 6.]), np.array([[14., 5., 6.]]), np.array([17., 4., 6.]))
+        targets = get_target_candidates()
+        with patch("OpenLIFULib.ear_landmarks.find_ear_candidates", return_value=(left, right)) as find, \
+                patch.object(slicer.util, "errorDisplay") as error:
+            review.button.click()
+            error.assert_not_called()
+            find.assert_called_once()
+            self.assertEqual(find.call_args.args[0].shape, (20, 18, 12))
+            model = review.model
+            self.assertFalse(model.GetSaveWithScene())
+            self.assertFalse(review.buttons[0, 2].enabled)
+            self.assertTrue(review.buttons[1, 2].enabled)
+            review.buttons[1, 2].click()
+            self.assertEqual(get_target_candidates(), targets)
+            self.assertEqual(attrs, {"phantom": True})
+            review.dialog.reject()
+            self.assertFalse(model.GetScene())
+            self.assertFalse(review.observers)
+            review.button.click()
+            self.assertIsNotNone(review.pair)
+            ct.SetOrigin(5., 0., 0.)
+            self.assertIsNone(review.pair)
+            self.assertFalse(review.dialog.visible)
+            review.button.click()
+            error.assert_called_once()
+            self.assertIsNone(review.model)
+            ct.SetOrigin(0., 0., 0.)
+            attrs["phantom"] = False
+            review.button.click()
+            self.assertEqual(find.call_count, 2)
+            self.assertEqual(error.call_count, 2)
+            self.assertFalse(review.observers)
+
     def test_partial_mr_ears(self):
         from OpenLIFULib.registered_overlay import load_mr_ears, read_mr_ears
 
