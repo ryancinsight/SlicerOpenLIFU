@@ -38,6 +38,11 @@ class RejectionDisplay:
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(qt.Qt.PlainText)
         layout.addWidget(self.summary)
+        self.reference = qt.QPushButton("Find a single reference fit")
+        self.reference.setToolTip("Keep all targets. Try 15° rolls at the original sites. Check the closed "
+                                  "housing, full aperture, paths and steering for each target separately.")
+        self.reference.clicked.connect(controller.search_reference)
+        layout.addWidget(self.reference)
         self.show = qt.QCheckBox("Show rejected sites in 3D")
         self.show.setChecked(True)
         self.show.toggled.connect(controller.schedule)
@@ -79,6 +84,8 @@ class RejectionDisplay:
         if not visible:
             self.remove_models()
             return
+        self.reference.setVisible(bool(nodes) and self.review.poses is not None)
+        self.reference.setEnabled(self.controller.planning.ui.virtualfitButton.isEnabled())
         result = self.review.result
         self.summary.setText(result.summary())
         locations = []
