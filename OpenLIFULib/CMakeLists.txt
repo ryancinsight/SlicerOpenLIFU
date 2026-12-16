@@ -21,6 +21,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/ear_segmentation.py
   OpenLIFULib/ct_air.py
   OpenLIFULib/ct_ear_review.py
+  OpenLIFULib/orbit_regions.py
   OpenLIFULib/ear_review.py
   OpenLIFULib/phantom_simulation.py
   OpenLIFULib/ellipsoid_display.py
