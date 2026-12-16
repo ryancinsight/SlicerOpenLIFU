@@ -7,6 +7,7 @@ import slicer
 import vtk
 
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
+from OpenLIFULib.ear_screen import session_screen
 from OpenLIFULib.overlay_preview import is_phantom
 from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose
 from OpenLIFULib.steering_display import SteeringDisplay
@@ -417,6 +418,13 @@ class PhantomCoverage:
             return "Preview an overlay or add session targets to check coverage."
         poses = {key: (label, pose) for key, label, pose in self.placements(session)}
         lines = [f"{source}  ·  {len(points)} centres"]
+        screen = session_screen(session, points)
+        if screen is None:
+            lines.append("Ear clearance unchecked · no paired ear boxes supplied.")
+        else:
+            lines.append("Draft ear boxes · housing and straight-path bounds only. Acoustic exposure is unknown.")
+            if self.proposal:
+                lines.append(self.proposal.ear_report)
         if self.proposal:
             poses["Proposal"] = (f"Median search · {self.proposal.count} sampled placements",
                                  self.proposal.pose)
@@ -446,6 +454,8 @@ class PhantomCoverage:
             foci = self.pattern(session, key, xyz)
             text, inside[key] = summary(limits, xyz, foci)
             lines.append(f"{key}  ·  {label}\n{text}")
+            if screen is not None:
+                lines.append(screen.describe(pose))
             if foci is not None:
                 bounds = PatternBounds.from_foci(foci)
                 self.required[key] = bounds.preview_limits()
