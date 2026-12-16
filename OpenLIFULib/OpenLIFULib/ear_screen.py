@@ -148,8 +148,42 @@ class EarScreen:
         targets = self.points @ axes.T
         path_low = np.minimum(aperture.min(axis=0), targets.min(axis=0) - self.radius)
         path_high = np.maximum(aperture.max(axis=0), targets.max(axis=0) + self.radius)
-        return np.column_stack((possible(housing.min(axis=0), housing.max(axis=0)),
-                                possible(path_low, path_high)))
+        body = possible(housing.min(axis=0), housing.max(axis=0))
+        path = possible(path_low, path_high)
+        if self.shapes and not body.any() and path.any():
+            # Fixed directions often straddle oblique sides of the path envelope.
+            # Only remaining candidates need the extra separating-plane test.
+            world = self.aperture @ rotation.T + origin
+            extra = self._path_axes(world)
+            if len(extra):
+                projected = world @ extra.T
+                foci = self.points @ extra.T
+                low = np.minimum(projected.min(axis=0), foci.min(axis=0) - self.radius)
+                high = np.maximum(projected.max(axis=0), foci.max(axis=0) + self.radius)
+                path = self.shapes.intersections(np.vstack((axes, extra)),
+                                                 np.r_[path_low, low], np.r_[path_high, high])
+        return np.column_stack((body, path))
+
+    def _path_axes(self, aperture):
+        """Use a hull to find useful directions, never as a replacement for the full wheel.
+
+        The six offsets just suggest face normals. For every normal we still
+        project every aperture corner, every centre with a full sphere of
+        spoke radius, and the entire physical cell of every labelled voxel.
+        A failed or degenerate hull leaves the original flags in place.
+        """
+        from scipy.spatial import ConvexHull, QhullError
+
+        targets = self.points
+        if self.radius:
+            offsets = np.vstack((np.eye(3), -np.eye(3))) * self.radius
+            targets = (targets[:, None] + offsets).reshape(-1, 3)
+        try:
+            hull = ConvexHull(np.vstack((aperture, targets)))
+        except QhullError:
+            return ()
+        normals = np.unique(hull.equations[:, :3].round(8), axis=0)
+        return normals / np.linalg.norm(normals, axis=1, keepdims=True)
 
     def filter_poses(self, poses):
         eligible = []

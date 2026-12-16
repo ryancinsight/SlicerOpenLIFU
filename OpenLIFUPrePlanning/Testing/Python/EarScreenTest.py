@@ -71,6 +71,39 @@ class EarScreenTest(unittest.TestCase):
         self.assertEqual(shapes.counts(np.array([[0, 0, -3], [15, 0, -3], [10.5, 0, 40],
                                                 [-15, 0, -3], [100, 0, 0]])).tolist(), [2, 1])
 
+    def test_oblique_path_separation_retains_full_spoke_support(self):
+        # X=5 is inside the projections on X/Y/Z and the fixed diagonals,
+        # but at half depth the aperture-to-centre pyramid only reaches X=3.
+        labels = np.zeros((10, 16, 1), dtype=np.uint8)
+        labels[5, 0, 0], labels[9, 15, 0] = 1, 2
+        grid = np.eye(4)
+        grid[2, 3] = 25.
+        shapes = EarVoxels(labels, grid)
+        aperture = [[x, y, 0] for x in (-6, 6) for y in (-5, 5)]
+
+        def check(radius, points=((0, 0, 50),)):
+            return EarScreen(shapes, [[-6, -5, -3], [6, 5, 0]], aperture, points, radius)
+
+        from unittest.mock import patch
+        from scipy.spatial import QhullError
+        with patch("scipy.spatial.ConvexHull", side_effect=QhullError("degenerate")):
+            self.assertTrue(check(0).conflicts(np.eye(4))[0, 1])
+        self.assertFalse(check(0).conflicts(np.eye(4)).any())
+        self.assertFalse(check(1).conflicts(np.eye(4)).any())
+        self.assertTrue(check(5).conflicts(np.eye(4))[0, 1])
+        self.assertTrue(check(0, [[0, 0, 50], [5, 0, 50]]).conflicts(np.eye(4))[0, 1])
+
+    def test_oblique_spoke_between_axis_samples_still_intersects(self):
+        # The tip at (3,4,50) lies outside the six-offset hull, on the 5 mm
+        # sphere. A pencil path to this tip passes through (1.5,2,25).
+        labels = np.array([[[1]], [[0]], [[2]]], dtype=np.uint8)
+        grid = np.diag([.1, .1, .1, 1])
+        grid[:3, 3] = [1.5, 2, 25]
+        shapes = EarVoxels(labels, grid)
+        aperture = [[x, y, 0] for x in (-.05, .05) for y in (-.05, .05)]
+        screen = EarScreen(shapes, [[-1, -1, -3], [1, 1, 0]], aperture, [[0, 0, 50]], 5.)
+        self.assertTrue(screen.conflicts(np.eye(4))[0, 1])
+
     def test_voxel_runs_match_individual_cells_in_oblique_grid(self):
         labels = np.zeros((29, 7, 11), dtype=np.uint8)
         labels[1:19, 2, 5:7] = 1
