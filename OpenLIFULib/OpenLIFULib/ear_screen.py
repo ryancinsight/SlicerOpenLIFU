@@ -1,4 +1,5 @@
 """Conservative, geometric exclusions for phantom group fitting in registered RAS mm."""
+import hashlib
 from itertools import product
 
 import numpy as np
@@ -33,6 +34,76 @@ def _corners(bounds):
     return (high + low) / 2 + _SIGNS * ((high - low) / 2)
 
 
+class EarVoxels:
+    """Paired, registered IJK labels. Keep holes and include the entire voxel cell."""
+    def __init__(self, labels, affine):
+        self.affine = np.array(affine, dtype=float, copy=True)
+        if (self.affine.shape != (4, 4) or not np.isfinite(self.affine).all()
+                or not np.array_equal(self.affine[3], [0, 0, 0, 1])
+                or np.linalg.matrix_rank(self.affine[:3, :3]) != 3):
+            raise ValueError("Invalid ear mask grid.")
+        if (labels.ndim != 3 or labels.dtype != np.uint8 or not labels.size
+                or labels.max() > 2):
+            raise ValueError("Expected IJK ear labels 0, 1 and 2.")
+        self.labels = np.array(labels, copy=True, order="F")
+        self.affine.flags.writeable = self.labels.flags.writeable = False
+        digest = hashlib.sha256(self.labels.T).hexdigest()
+        self.key = ("voxels", digest, self.labels.shape, tuple(self.affine.flat))
+        self.sides = tuple(self._runs(code) for code in (1, 2))
+
+    def _runs(self, code):
+        # Consecutive occupied cells along I. Each row begins and ends on background.
+        edges = np.argwhere(np.diff(self.labels.T == code, axis=2, prepend=False, append=False))
+        if not len(edges):
+            raise ValueError("Both ears must have nonempty masks.")
+        ijk = edges[::2, ::-1]
+        last = edges[1::2, 2] - ijk[:, 0] - 1
+        start = ijk @ self.affine[:3, :3].T + self.affine[:3, 3]
+        return start, last
+
+    def counts(self, points):
+        inv = np.linalg.inv(self.affine)
+        ijk = points @ inv[:3, :3].T + inv[:3, 3]
+        # Count both neighbours for a point on a shared voxel face.
+        lower = np.ceil(ijk - .500001).astype(int)
+        upper = np.floor(ijk + .500001).astype(int)
+        hits = np.zeros((2, len(points)), dtype=bool)
+        for corner in product((False, True), repeat=3):
+            indices = np.where(corner, upper, lower)
+            valid = ((indices >= 0) & (indices < self.labels.shape)).all(axis=1)
+            hits[:, valid] |= self.labels[tuple(indices[valid].T)] == np.array([[1], [2]])
+        return hits.sum(axis=1)
+
+    def intersections(self, axes, low, high):
+        # Project the physical voxel half-widths even on flipped and oblique grids.
+        steps = axes @ self.affine[:3, :3]
+        support = np.abs(steps).sum(axis=1) * .5 + 1e-6
+        slabs = list(zip(axes, low - support, high + support, steps[:, 0]))
+
+        def possible(start, last):
+            # Clip each run to integer centres passing *all* slabs. A gap in a
+            # label is never bridged, even if both sides intersect different slabs.
+            first = np.zeros(len(last))
+            active = np.arange(len(last))
+            for axis, a, b, step in slabs:
+                v = start[active] @ axis
+                if step == 0.:
+                    keep = (v >= a) & (v <= b)
+                else:
+                    if step < 0:
+                        a, b = b, a
+                    first = np.maximum(first, np.ceil((a - v) / step))
+                    last = np.minimum(last, np.floor((b - v) / step))
+                    keep = first <= last
+                if not keep.any():
+                    return False
+                if not keep.all():
+                    active, first, last = active[keep], first[keep], last[keep]
+            return True
+
+        return np.array([possible(*side) for side in self.sides])
+
+
 class EarScreen:
     """Reject possible overlaps. Neither screen estimates acoustic exposure.
 
@@ -42,7 +113,8 @@ class EarScreen:
     set of directions some disjoint shapes can still be rejected.
     """
     def __init__(self, boxes, body_bounds, aperture, points, radius):
-        self.boxes = boxes
+        self.shapes = boxes if isinstance(boxes, EarVoxels) else None
+        self.boxes = None if self.shapes else boxes
         self.aperture = np.asarray(aperture, dtype=float)
         self.points = np.asarray(points, dtype=float)
         self.radius = float(radius)
@@ -55,16 +127,19 @@ class EarScreen:
             raise ValueError("Invalid housing or spoke geometry for the ear screen.")
         self.body = _corners((np.minimum(bounds[0], self.aperture.min(axis=0)),
                               np.maximum(bounds[1], self.aperture.max(axis=0))))
-        self.key = (tuple(boxes.flat), tuple(self.body.flat), tuple(self.aperture.flat), self.radius)
+        geometry = self.shapes.key if self.shapes else tuple(boxes.flat)
+        self.key = (geometry, tuple(self.body.flat), tuple(self.aperture.flat), self.radius)
 
     def conflicts(self, pose):
         """Two rows (left/right), two columns (housing/path). Touching counts."""
         pose = rigid_pose(pose)
         rotation, origin = pose[:3, :3], pose[:3, 3]
         axes = np.vstack((_DIRECTIONS, _DIRECTIONS @ rotation.T))
-        centers = self.boxes.mean(axis=1) @ axes.T
-        radii = ((self.boxes[:, 1] - self.boxes[:, 0]) / 2) @ np.abs(axes.T)
         def possible(low, high):
+            if self.shapes:
+                return self.shapes.intersections(axes, low, high)
+            centers = self.boxes.mean(axis=1) @ axes.T
+            radii = ((self.boxes[:, 1] - self.boxes[:, 0]) / 2) @ np.abs(axes.T)
             return ((high >= centers - radii - 1e-6) & (low <= centers + radii + 1e-6)).all(axis=1)
 
         housing = (self.body @ rotation.T + origin) @ axes.T
