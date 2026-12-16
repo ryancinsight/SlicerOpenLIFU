@@ -168,6 +168,7 @@ def rank_placements(points, poses, limits, pattern, units):
 
 def propose(session, points, limits):
     """Run the protocol search about the coordinate median and score all returned poses."""
+    screen = session_screen(session, points)
     volume = session.volume_node
     if volume.GetParentTransformNode():
         raise ValueError("Use an untransformed session volume for surface fitting.")
@@ -186,7 +187,6 @@ def propose(session, points, limits):
             options=options, skin_mesh=skin.GetPolyData())
     poses = [rigid_pose(LPS_TO_RAS @ transform) for transform in candidates]
     pattern = getattr(session.get_protocol().protocol, "focal_pattern", None)
-    screen = session_screen(session, points)
     eligible, report = screen.filter_poses(poses) if screen is not None else (poses, "")
     choices = rank_placements(points, eligible, limits, pattern, array.units)
     return Proposal(points.copy(), choices, len(poses), limits, source_key(session, points), ear_report=report)
@@ -199,7 +199,7 @@ def append_fit(planning, session, proposal, nodes, limits):
         raise ValueError("Targets or fitting inputs changed. Find a placement again.")
     screen = session_screen(session, points)
     if screen is not None and screen.conflicts(proposal.pose).any():
-        raise ValueError("Possible housing or path overlap with an ear exclusion.")
+        raise ValueError("Possible housing or path overlap with a no-pass region.")
     if any(n.GetParentTransformNode() for n in nodes):
         raise ValueError("Native virtual fitting requires untransformed targets.")
     inside = limits.margins(array_points(points, proposal.pose)) >= 0

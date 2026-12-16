@@ -4,7 +4,8 @@ import qt
 import slicer
 import vtk
 
-from OpenLIFULib.ear_screen import KEY, SHAPES, SIDES, ear_boxes, exclusions
+from OpenLIFULib.ear_screen import (KEY, SHAPES, SIDES, EarVoxels, ear_boxes, exclusions,
+                                   registered_phantom, registered_regions)
 from OpenLIFULib.ellipsoid_display import remove_spot_model
 from OpenLIFULib.registered_overlay import read_mr_ears
 from OpenLIFULib.steering_display import make_model
@@ -115,6 +116,45 @@ def shape_mesh(shapes):
     return mesh.GetOutput()
 
 
+class RegionOverlay:
+    """Shared, visibility-only display for planning and localization."""
+    def __init__(self, coverage, rows, title, color):
+        self.coverage, self.title, self.color = coverage, title, color
+        self.model = self.key = None
+        self.buttons = []
+        for row in rows:
+            toggle = qt.QCheckBox(title)
+            toggle.setToolTip("Visibility only. Hidden masks still block auto-fitting.")
+            toggle.setChecked(True)
+            toggle.toggled.connect(self.toggle)
+            row.addWidget(toggle)
+            self.buttons.append(toggle)
+
+    def toggle(self, checked):
+        for button in self.buttons:
+            old = button.blockSignals(True)
+            button.setChecked(checked)
+            button.blockSignals(old)
+        self.coverage.schedule()
+
+    def clear(self):
+        old, self.model = self.model, None
+        self.key = None
+        remove_spot_model(old)
+
+    def refresh(self, mask, visible):
+        if not visible or mask is None or not self.buttons[0].checked:
+            self.clear()
+            return
+        if self.model and self.model.GetScene() and self.key == mask.key:
+            return
+        self.clear()
+        mesh = shape_mesh(mask)
+        self.model = make_model(self.title, self.color, .44)
+        self.model.SetAndObservePolyData(mesh)
+        self.key = mask.key
+
+
 class EarReview:
     def __init__(self, coverage):
         self.coverage = coverage
@@ -139,6 +179,21 @@ class EarReview:
                                                "ear drafts. Cropped anatomy remains unknown.")
                 self.segment_button.clicked.connect(self.segment)
                 row.addWidget(self.segment_button)
+            row.addStretch(1)
+
+        self.region_rows = []
+        layouts = []
+        for panel in coverage.panels:
+            controls = qt.QWidget()
+            layout = qt.QHBoxLayout(controls)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(qt.QLabel("No-pass contours"))
+            panel.layout.insertWidget(3, controls)
+            self.region_rows.append(controls)
+            layouts.append(layout)
+        self.air = RegionOverlay(coverage, layouts, "CT air", (1., .15, .68))
+        self.orbits = RegionOverlay(coverage, layouts, "Orbits", (.1, .85, 1.))
+        for row in layouts:
             row.addStretch(1)
 
     def toggle(self, checked):
@@ -198,31 +253,44 @@ class EarReview:
             self.coverage.message = f"Cannot edit ear boxes. {exc}"
         self.coverage.refresh()
 
-    def clear(self):
+    def clear_ears(self):
         old, self.model = self.model, None
         self.rendered = None
         remove_spot_model(old)
 
+    def clear(self):
+        self.air.clear()
+        self.orbits.clear()
+        self.clear_ears()
+
     def refresh(self, session, visible):
-        shaped = SHAPES in session.session.session.attrs
+        paired = registered_phantom(session)
+        for row in self.region_rows:
+            row.setVisible(paired)
+        try:
+            self.refresh_ears(session, visible)
+            air, orbits = registered_regions(session) if visible and paired else (None, None)
+            self.air.refresh(air, visible)
+            self.orbits.refresh(orbits, visible)
+        except Exception:
+            self.clear()
+            raise
+
+    def refresh_ears(self, session, visible):
+        geometry = exclusions(session)
+        shaped = isinstance(geometry, EarVoxels)
         self.edit.setVisible(not shaped)
         self.segment_button.setText("Re-segment ears" if shaped else "Segment ears")
         for toggle in self.toggles:
             toggle.setText("Show partial ear shapes" if shaped else "Show draft ear boxes")
-        try:
-            geometry = exclusions(session)
-        except Exception:
-            self.clear()
-            raise
-        for toggle in self.toggles:
             toggle.setEnabled(geometry is not None)
         if not visible or geometry is None or not self.toggles[0].checked:
-            self.clear()
+            self.clear_ears()
             return
         key = geometry.key if shaped else tuple(geometry.flat)
         if self.model and self.model.GetScene() and self.rendered == key:
             return
-        self.clear()
+        self.clear_ears()
         if shaped:
             mesh = shape_mesh(geometry)
             self.model = make_model("Partial ear shapes · geometry only", (1., .33, .04), .52)

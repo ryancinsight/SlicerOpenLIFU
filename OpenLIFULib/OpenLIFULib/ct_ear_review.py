@@ -84,7 +84,8 @@ class CTEarReview:
         return ct, ct_grid[1], key
 
     def reset_shapes(self):
-        self.shape_inputs = self.shapes = self.signature = None
+        self.shape_inputs = self.shapes = self.signature = self.shape_pair = None
+        self.region_inputs = self.regions = self.region_error = None
 
     def build_shapes(self, session):
         """Reuse current landmarks or detect them on this registered pair."""
@@ -115,7 +116,36 @@ class CTEarReview:
                 digest = hashlib.sha256(repr((shapes.key[:3], matrix.tolist())).encode()).hexdigest()
                 signature = ("CT+MR:" if draft else "CT:") + digest
                 self.shape_inputs, self.shapes, self.signature = inputs, shapes, signature
+                self.shape_pair = pair
         return self.shapes, self.signature
+
+    def build_regions(self, session):
+        """Rebuild once per registered grid and pair of image revisions."""
+        from OpenLIFULib.ct_air import segment_air
+        from OpenLIFULib.ear_landmarks import find_ear_candidates
+        from OpenLIFULib.ear_screen import AirVoxels, OrbitalVoxels
+        from OpenLIFULib.orbit_regions import segment_orbits
+
+        ct, matrix, key = self._inputs(session)
+        if key != self.region_inputs:
+            self.regions = self.region_error = None
+            try:
+                with BusyCursor():
+                    data = slicer.util.arrayFromVolume(ct).T
+                    mr = slicer.util.arrayFromVolume(session.volume_node).T
+                    pair = self.shape_pair if self.shape_inputs and self.shape_inputs[0] == key else None
+                    if pair is None:
+                        pair = self.pair if self.key == key else find_ear_candidates(data, matrix)
+                    labels, anterior = segment_orbits(data, mr, matrix, pair)
+                    orbits = OrbitalVoxels(labels, matrix, anterior)
+                    air = AirVoxels(segment_air(data, matrix), matrix)
+                    self.regions = (air, orbits)
+            except Exception as exc:
+                self.region_error = str(exc) or type(exc).__name__
+            self.region_inputs = key
+        if self.region_error or self.regions is None:
+            raise ValueError(f"No-pass masks unavailable. {self.region_error} Check the pair and reopen.")
+        return self.regions
 
     def find(self, *args):
         self.clear()
