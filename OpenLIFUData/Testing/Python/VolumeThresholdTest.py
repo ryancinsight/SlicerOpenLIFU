@@ -52,6 +52,23 @@ class VolumeThresholdTest(unittest.TestCase):
             selection.SetReferenceActiveVolumeID(previous)
             logic.PropagateVolumeSelection()
 
+    def test_integer_extrema_survive_background_promotion(self):
+        for dtype in (np.uint8, np.int8, np.uint16, np.int16, np.uint32, np.int32):
+            with self.subTest(dtype=dtype):
+                low, high = np.iinfo(dtype).min, np.iinfo(dtype).max
+                data = np.array([low, high, 1, 2, low, high, 3, 4], dtype=dtype).reshape(2, 2, 2)
+                mask = np.ones(data.shape, dtype=bool)
+                mask[0, 1, 1] = False
+                node = slicer.util.addVolumeFromArray(data)
+                self.addCleanup(slicer.mrmlScene.RemoveNode, node)
+                with patch.object(session_load_cache, "foreground_mask", return_value=mask):
+                    volume_thresholding.threshold_volume_by_foreground_mask(node)
+                actual = slicer.util.arrayFromVolume(node)
+                self.assertEqual(actual.dtype, np.float32 if data.itemsize <= 2 else np.float64)
+                np.testing.assert_array_equal(actual[mask], data[mask])
+                self.assertEqual(actual[0, 1, 1], int(low) - 1)
+                self.assertEqual(node.GetImageData().GetScalarRange(), (int(low) - 1, int(high)))
+
     def test_bad_mask_does_not_change_input(self):
         data = np.arange(120, dtype=np.uint8).reshape(4, 5, 6)
         node = slicer.util.addVolumeFromArray(data)

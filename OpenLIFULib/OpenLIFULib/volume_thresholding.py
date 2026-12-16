@@ -13,7 +13,13 @@ def cast_volume_to_float(volume_node:vtkMRMLScalarVolumeNode) -> None:
     """Converts a volume node to float, replacing the underlying vtkImageData."""
     image_cast = vtk.vtkImageCast()
     image_cast.SetInputData(volume_node.GetImageData())
-    image_cast.SetOutputScalarTypeToDouble()
+    # Float32 exactly represents every 8/16-bit integer and the extra
+    # background value. Wider inputs still require double precision.
+    dtype = slicer.util.arrayFromVolume(volume_node).dtype
+    if dtype.kind in "iu" and dtype.itemsize <= 2:
+        image_cast.SetOutputScalarTypeToFloat()
+    else:
+        image_cast.SetOutputScalarTypeToDouble()
     image_cast.Update()
     volume_node.SetAndObserveImageData(image_cast.GetOutput())
 
@@ -34,18 +40,19 @@ def threshold_volume_by_foreground_mask(volume_node:vtkMRMLScalarVolumeNode) -> 
     foreground_mask = cached_foreground_mask(volume_array, openlifu_lz().seg.skinseg)
     if not isinstance(foreground_mask, np.ndarray) or foreground_mask.dtype != np.bool_ or foreground_mask.shape != volume_array.shape:
         raise ValueError("Expected a boolean foreground mask matching the volume dimensions.")
-    volume_array_min = volume_array.min()
-
+    # Subtract in Python so the sentinel cannot wrap in the source dtype.
+    volume_array_min = volume_array.min().item()
     background_value = volume_array_min - 1
-    if background_value < volume_node.GetImageData().GetScalarTypeMin(): # e.g. if volume_array_min is 0 and it's an unsigned int type
+    if volume_array.dtype.kind in "iu" and background_value < np.iinfo(volume_array.dtype).min:
         logging.info("Casting volume to float for the sake of `threshold_volume_by_foreground_mask`.")
         cast_volume_to_float(volume_node)
+        volume_array = slicer.util.arrayFromVolume(volume_node)
 
-    slicer.util.arrayFromVolume(volume_node)[~foreground_mask] = background_value
+    volume_array[~foreground_mask] = background_value
+    slicer.util.arrayFromVolumeModified(volume_node)
     volume_node.GetDisplayNode().SetThreshold(volume_array_min,volume_array.max())
     volume_node.GetDisplayNode().SetApplyThreshold(1)
     volume_node.GetDisplayNode().SetAutoThreshold(0)
-    volume_node.Modified()
     return foreground_mask
 
 def load_volume_and_threshold_background(volume_filepath) -> Tuple[vtkMRMLScalarVolumeNode, np.ndarray]:
