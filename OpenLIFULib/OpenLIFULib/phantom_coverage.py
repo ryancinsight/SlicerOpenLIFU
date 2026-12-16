@@ -8,11 +8,13 @@ import vtk
 
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
 from OpenLIFULib.ear_review import EarReview
+from OpenLIFULib.housing_geometry import HousingGeometry
+from OpenLIFULib.placement_region import placement_report
 from OpenLIFULib.placement_session import PLACEMENT
 from OpenLIFULib.pressure_envelope import REFERENCE, pressure_limits
 from OpenLIFULib.ear_screen import NoPassingPose, SHAPES, session_screen
 from OpenLIFULib.overlay_preview import is_phantom
-from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose, propose_reference, target_keys
+from OpenLIFULib.phantom_placement import _housing, append_fit, pattern_points, propose, propose_reference, target_keys
 from OpenLIFULib.rejection_display import RejectionDisplay
 from OpenLIFULib.steering_display import SteeringDisplay
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, pose_difference, rigid_pose
@@ -520,6 +522,25 @@ class PhantomCoverage:
             self.message = f"Could not add the fit. {exc}"
         self.refresh()
 
+    def placement_check(self, session, screen, pose, key):
+        body = session.get_transducer().body_model_node
+        mesh = body.GetPolyData()
+        self.watch(mesh, vtk.vtkCommand.ModifiedEvent)
+        geometry = (body.GetID(), mesh.GetMTime(), screen.key)
+        signature = (geometry, screen.points.tobytes(), pose.tobytes())
+        slot = ("placement", key)
+        previous = self.cache.get(slot)
+        if previous is not None and previous[0] == signature:
+            return previous[1]
+        with BusyCursor():
+            solid = self.cache.get("housing")
+            if solid is None or solid[0] != geometry:
+                solid = (geometry, HousingGeometry(screen, *_housing(session)))
+                self.cache["housing"] = solid
+            report = placement_report(screen, solid[1], pose)
+            self.cache[slot] = (signature, report)
+            return report
+
     def report(self, session):
         limits = self.limits()
         points, source, nodes = self.targets(session)
@@ -621,7 +642,11 @@ class PhantomCoverage:
             if key == "Planned" and planned_reference:
                 lines.append(planned_reference.ear_report)
             elif screen is not None and not (key == "Proposal" and reference):
-                lines.append(screen.describe(pose))
+                if (PLACEMENT in session.session.session.attrs and self.mode != "preview"
+                        and key in ("Planned", "Localized")):
+                    lines.append(self.placement_check(session, screen, pose, key))
+                else:
+                    lines.append(screen.describe(pose))
             if not self.water and foci is not None and not (key == "Proposal" and reference):
                 bounds = PatternBounds.from_foci(foci)
                 self.required[key] = bounds.preview_limits()

@@ -76,6 +76,24 @@ class Fill:
     covered: int
 
 
+def placement_report(screen, housing, pose):
+    """Recheck the current pose with the same closed solid and separate paths as Save."""
+    if not (screen.shapes and screen.air and screen.orbits):
+        raise ValueError("Missing registered no-pass masks.")
+    pose = rigid_pose(pose)
+    blocked = housing.overlaps(pose)
+    hits = np.stack([_path_screen(screen, [i]).conflicts(pose) for i in range(len(screen.points))])
+    clear = ~hits.any(axis=(1, 2))
+    labels = ("left ear", "right ear", "CT air", "left orbit", "right orbit")
+    details = [f"{label} {count}" for label, count in zip(labels, hits.any(axis=2).sum(0)) if count]
+    body = "possible overlap" if blocked else "no overlap flagged"
+    report = (f"Closed housing and orbital cover · {body}. "
+              f"Individual aperture and Wheel paths · {clear.sum()}/{len(clear)} unflagged.")
+    if details:
+        report += " Possible overlaps · " + ", ".join(details) + "."
+    return report + "\nBounding box and combined paths · " + screen.describe(pose)
+
+
 class NoCoverage(ValueError):
     """A valid candidate pose cannot generate any screened targets."""
 
