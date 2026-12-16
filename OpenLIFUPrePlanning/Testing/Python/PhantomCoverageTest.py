@@ -56,7 +56,9 @@ class PhantomCoverageTest(unittest.TestCase):
                  virtualfitButton=qt.QPushButton("Run auto-fitting algorithm"), virtualFitResultsOptions=qt.QWidget())
         ui.permissionsWidget2.layout().addWidget(ui.virtualfitButton)
         ui.permissionsWidget2.layout().addWidget(ui.virtualFitResultsOptions)
-        inputs = {"Target": Obj(combo_box=qt.QComboBox(), label=qt.QLabel())}
+        # Scope changes show these controls. Keep them inside the disposable test UI.
+        target = Obj(combo_box=qt.QComboBox(ui.permissionsWidget1), label=qt.QLabel(ui.permissionsWidget1))
+        inputs = {"Target": target}
         planning = Obj(ui=ui, overlay_preview=self.preview, _vf_interaction_in_progress=False,
                        algorithm_input_widget=Obj(inputs_dict=inputs, get_current_data=lambda: {"Target": self.target}))
         loc = Obj(ui=Obj(permissionsWidget=parent()), _running_wizard=False,
@@ -72,6 +74,14 @@ class PhantomCoverageTest(unittest.TestCase):
         self.controller.refresh()
         self.assertEqual(self.a.status.text, self.b.status.text)
         return self.a.status.text
+
+    def test_clear_keeps_target_controls_inside_the_fixture(self):
+        self.controller.clear()
+        self.assertEqual(self.session_bar().parent(), self.controller.planning.ui.permissionsWidget1)
+        target = self.controller.planning.algorithm_input_widget.inputs_dict["Target"]
+        for control in (target.combo_box, target.label):
+            self.assertFalse(control.isWindow())
+            self.assertFalse(control.isVisible())
 
     def test_fit_scope_separates_targets_preview_and_single_fit(self):
         c = self.controller
@@ -273,6 +283,9 @@ class PhantomCoverageTest(unittest.TestCase):
             attrs["phantom"] = False
             self.assertEqual(registered_regions(self.session), (None, None))
 
+    def session_bar(self):
+        return qt.QToolBar(self.controller.planning.ui.permissionsWidget1)
+
     def test_no_pass_cache_tracks_pair_revisions(self):
         from OpenLIFULib.ct_ear_review import CTEarReview
 
@@ -280,9 +293,8 @@ class PhantomCoverageTest(unittest.TestCase):
         self.addCleanup(slicer.mrmlScene.RemoveNode, ct)
         for node in (self.volume, ct):
             slicer.util.updateVolumeFromArray(node, np.zeros((5, 3, 8), np.int16))
-        viewer = Obj(overlay_nodes=(self.volume, ct), session_bar=qt.QToolBar(),
+        viewer = Obj(overlay_nodes=(self.volume, ct), session_bar=self.session_bar(),
                      session_pair=True, draft_folder=None)
-        self.addCleanup(viewer.session_bar.deleteLater)
         review = CTEarReview(viewer)
         labels = np.zeros((8, 3, 5), np.uint8)
         labels[0, 0, 0], labels[-1, -1, -1] = 1, 2
@@ -313,8 +325,7 @@ class PhantomCoverageTest(unittest.TestCase):
         for node in (self.volume, ct):
             slicer.util.updateVolumeFromArray(node, np.zeros((5, 3, 8), np.int16))
         viewer = self.preview.viewer
-        viewer.session_bar = qt.QToolBar()
-        self.addCleanup(viewer.session_bar.deleteLater)
+        viewer.session_bar = self.session_bar()
         viewer.overlay_nodes, viewer.session_pair = (self.volume, ct), True
         viewer.ct_ears = CTEarReview(viewer)
         attrs = self.session.session.session.attrs
@@ -422,9 +433,8 @@ class PhantomCoverageTest(unittest.TestCase):
         self.addCleanup(slicer.mrmlScene.RemoveNode, ct)
         for node in (self.volume, ct):
             slicer.util.updateVolumeFromArray(node, np.zeros((8, 4, 12), np.int16))
-        viewer = Obj(overlay_nodes=(self.volume, ct), session_bar=qt.QToolBar(),
+        viewer = Obj(overlay_nodes=(self.volume, ct), session_bar=self.session_bar(),
                      session_pair=True, draft_folder=None)
-        self.addCleanup(viewer.session_bar.deleteLater)
         review = CTEarReview(viewer)
         labels = np.zeros((12, 4, 8), np.uint8)
         labels[0, 0, 0], labels[-1, -1, -1] = 1, 2

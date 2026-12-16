@@ -60,8 +60,9 @@ class RegisteredOverlayTest(unittest.TestCase):
         from OpenLIFULib.ear_landmarks import EarCandidate
         from OpenLIFULib.targets import get_target_candidates
 
-        toolbar = qt.QToolBar()
-        self.addCleanup(toolbar.deleteLater)
+        parent = qt.QWidget()
+        self.addCleanup(parent.deleteLater)
+        toolbar = qt.QToolBar(parent)
         mr, ct = [slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode") for _ in range(2)]
         for node in (mr, ct):
             slicer.util.updateVolumeFromArray(node, np.zeros((12, 18, 20), dtype=np.float32))
