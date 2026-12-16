@@ -63,12 +63,13 @@ def _rotations(angles):
     return turns
 
 
-def _distinct(ranked, count, separation):
+def _distinct(ranked, count, separation, degrees=20.):
+    cosine = np.cos(np.deg2rad(degrees))
     result = []
     for item in sorted(ranked, key=lambda row: row[0], reverse=True):
         p = item[1]
         if all(np.linalg.norm(p[:3, 3]-q[:3, 3]) >= separation or
-               abs(p[:3, 0] @ q[:3, 0]) < .94 for _, q in result):
+               abs(p[:3, 0] @ q[:3, 0]) < cosine for _, q in result):
             result.append(item)
             if len(result) == count:
                 break
@@ -93,6 +94,19 @@ class _Survey:
         self.rays = np.vstack([boundary, (boundary+aperture.mean(0))/2, aperture.mean(0)])
         self.sampled = 0
 
+    def shadows_orbit(self, pose):
+        # Discard obvious frontal cover before shortlisting. Without this
+        # probe, high steering scores above the eyes can crowd out valid sites.
+        shadow = getattr(self.housing, "shadow", None)
+        if shadow is None:
+            return False
+        world = self.vertices @ pose[:3, :3].T + pose[:3, 3]
+        xyz = world @ shadow.basis.T
+        ij = np.floor(xyz[:, :2] / shadow.pixel).astype(int) - shadow.offset
+        depth = shadow.maps[.2]
+        valid = ((ij >= 0) & (ij < depth.shape)).all(1)
+        return bool((depth[tuple(ij[valid].T)] <= xyz[valid, 2]).any())
+
     def estimate(self, pose, points):
         # Probe for obvious obstructions between the sampled aperture and
         # voxel centres. Missed cells can never grant clearance.
@@ -116,18 +130,20 @@ class _Survey:
             for pose, ok in zip(poses, valid):
                 if not ok.any() or _touches(self.vertices, pose, self.inverse, self.mask):
                     continue
+                if self.shadows_orbit(pose):
+                    continue
                 score = self.estimate(pose, self.points[ok])
                 if score:
                     ranked.append(((score, int(ok.sum())), pose))
         return ranked
 
-    def screen_best(self, ranked, count, separation):
+    def screen_best(self, ranked, count, separation, degrees=20.):
         # Also test the orbital shadow and full aperture, which are not
         # represented by the fast point probes. Spread work across sites.
         trial = copy(self.screen)
         trial.points = self.points[:24]
         screened = []
-        for i, (score, pose) in enumerate(_distinct(ranked, count*6, separation)):
+        for i, (score, pose) in enumerate(_distinct(ranked, count*8, separation, degrees)):
             yield f"Checking housing and sample paths · pose {i+1}"
             if self.housing.overlaps(pose):
                 continue
@@ -157,9 +173,19 @@ def optimize(surface, region, screen, housing, stand, limits, options, diameters
     for step, twist in ((5., 10.), (2., 4.)):
         frames = (f for p in seeds for f in _neighbors(surface, p @ inverse, step))
         local = yield from survey.rank(frames, _rotations([-twist, 0., twist]), stand, "Refining skin and roll")
-        candidates.extend((yield from survey.screen_best(local, 10, step*.7)))
-        seeds = [p for _, p in _distinct(candidates, 6, step)]
-    finalists = [p for _, p in _distinct(candidates, 7, 2.)]
+        candidates.extend((yield from survey.screen_best(local, 12, step*.7, twist*.9)))
+        seeds = [p for _, p in _distinct(candidates, 6, step, twist)]
+    finalists = [p for _, p in _distinct(candidates, 7, 2., 3.)]
+    # Reserve a separate local pass around a known placement. Small shifts
+    # or twists can change clearance at a mask boundary.
+    if current is not None:
+        frames = _neighbors(surface, rigid_pose(current) @ inverse, 1.25)
+        nearby = yield from survey.rank(frames, _rotations(np.arange(-8, 9, 2)), stand, "Fine adjustment")
+        nearby = [(score, p) for score, p in nearby if not np.allclose(p, current, atol=1e-6, rtol=0)]
+        local = yield from survey.screen_best(nearby, 14, 1., 1.9)
+        for _, p in _distinct(local, 4, 1., 2.9):
+            if not any(np.allclose(p, q, atol=1e-6, rtol=0) for q in finalists):
+                finalists.append(p)
     if current is not None:
         finalists = [rigid_pose(current)] + [p for p in finalists if not np.allclose(p, current, atol=1e-6, rtol=0)]
     best = None
