@@ -92,6 +92,52 @@ def candidate_bounds(pattern, xyz, units):
     return None if foci is None else PatternBounds.from_foci(foci)
 
 
+def best_wheel_pose(points, poses, limits, wheel):
+    """Maximize complete Wheels, then centres and worst centre margin in fit order."""
+    # A spoke can change the signed margin by at most its length. Outside this
+    # boundary band we already know whether all the foci fit.
+    band = wheel.spoke_radius + 2e-8
+    lower = 0.0 if wheel.center else -band
+    candidates = []
+    for index, pose in enumerate(poses):
+        margin = limits.margins(array_points(points, pose))
+        candidates.append((np.count_nonzero(margin >= lower), np.count_nonzero(margin >= 0),
+                           margin.min(), -index))
+
+    best = None
+    for upper, centres, worst, order in sorted(candidates, reverse=True):
+        if best is not None and (upper, centres, worst, order) <= best:
+            break
+        xyz = array_points(points, poses[-order])
+        margin = limits.margins(xyz)
+        complete = np.count_nonzero(margin > band)
+        edge = (margin >= lower) & (margin <= band)
+        if edge.any():
+            foci = pattern_points(wheel, xyz[edge], "mm")
+            if foci is None:
+                raise ValueError("Cannot evaluate full Wheel patterns for this placement.")
+            complete += np.count_nonzero((limits.margins(foci) >= 0).all(axis=1))
+        score = (complete, centres, worst, order)
+        if best is None or score > best:
+            best = score
+    return poses[-best[-1]]
+
+
+def group_search_options(options):
+    """Refine coarse sampling when the number of grid points stays bounded."""
+    steps = {}
+    size = 1
+    for axis in ("pitch", "yaw"):
+        start, stop = getattr(options, axis + "_range")
+        step = getattr(options, axis + "_step")
+        refined = step / 2 if step >= 5 else step
+        steps[axis + "_step"] = refined
+        size *= max(1, int(np.ceil((stop - start) / refined)))
+    # Keep large/custom searches at their specified resolution. Every original
+    # sample is still on the refined grid and the angular ranges never change.
+    return replace(options, top_n_candidates=10000, **(steps if size <= 4096 else {}))
+
+
 def rank_placements(points, poses, limits, pattern, units):
     """Keep each minimum paired with the exact candidate that produced it."""
     best = limits.best_index(points, poses)
@@ -105,6 +151,10 @@ def rank_placements(points, poses, limits, pattern, units):
             return choices
         if bounds.near >= 0:
             scored.append((bounds.radius, bounds.far - bounds.near, bounds, pose))
+    from openlifu.bf.focal_patterns import Wheel
+    if type(pattern) is Wheel:
+        choices[0] = Placement("Most full patterns at search limits",
+                               best_wheel_pose(points, poses, limits, pattern))
     if not scored:
         return choices
     for name, primary, secondary in (("Smallest radius", 0, 1), ("Shortest depth span", 1, 0)):
@@ -125,9 +175,7 @@ def propose(session, points, limits):
         raise ValueError("An untransformed session surface is required.")
     array = session.get_transducer().transducer.transducer
     options = session.get_protocol().protocol.virtual_fit_options
-    # Keep the protocol's median search constraints. Only lift the top-four truncation
-    # on a private copy, otherwise the group is scored on just the nearest four poses.
-    options = replace(options, top_n_candidates=10000)
+    options = group_search_options(options)
     with threadpoolctl_lz().threadpool_limits(limits=1):
         candidates = openlifu_lz().run_virtual_fit(
             units="mm", target_RAS=np.median(points, axis=0),

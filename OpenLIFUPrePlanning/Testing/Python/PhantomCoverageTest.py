@@ -151,6 +151,53 @@ class PhantomCoverageTest(unittest.TestCase):
             self.assertEqual(candidate_bounds(self.wheel, xyz, "mm"), exhaustive)
         self.assertIsNone(candidate_bounds(self.wheel, xyz, "m"))
 
+    def test_full_patterns_win_even_when_fewer_centres_fit(self):
+        points = np.array([[-19.5, 0, 50.], [19.5, 0, 50.], [19.7, 0, 50.]])
+        centred, shifted = np.eye(4), np.eye(4)
+        shifted[0, 3] = 2
+        self.wheel.spoke_radius = 1.
+        self.wheel.num_spokes = 4
+        self.wheel.center = True
+        limits = Envelope()
+        self.assertEqual(limits.best_index(points, [centred, shifted]), 0)
+        choices = rank_placements(points, [centred, shifted], limits, self.wheel, "mm")
+        self.assertIs(choices[0].pose, shifted)
+        self.assertIn("full patterns", choices[0].name)
+
+    def test_pattern_ranking_matches_all_native_foci(self):
+        rng = np.random.default_rng(17)
+        points = rng.uniform([-20, -20, 25], [20, 20, 120], size=(37, 3))
+        poses = [np.eye(4) for _ in range(16)]
+        for pose in poses:
+            pose[:3, 3] = rng.uniform(-7, 7, size=3)
+        poses.append(poses[0].copy())
+        limits = Envelope()
+
+        def score(pose):
+            xyz = array_points(points, pose)
+            margin = limits.margins(xyz)
+            foci = pattern_points(self.wheel, xyz, "mm")
+            full = (limits.margins(foci) >= 0).all(axis=1)
+            return full.sum(), (margin >= 0).sum(), margin.min()
+
+        for center, spokes, radius in ((True, 4, 1.), (False, 1, 5.), (False, 7, 2.5)):
+            self.wheel.center = center
+            self.wheel.num_spokes = spokes
+            self.wheel.spoke_radius = radius
+            choices = rank_placements(points, poses, limits, self.wheel, "mm")
+            self.assertIs(choices[0].pose, max(poses, key=score))
+
+    def test_refinement_preserves_original_grid_and_caps_work(self):
+        from OpenLIFULib.phantom_placement import group_search_options
+        from openlifu.virtual_fit import VirtualFitOptions
+        options = VirtualFitOptions(pitch_step=5, yaw_step=5)
+        refined = group_search_options(options)
+        self.assertEqual((refined.pitch_step, refined.yaw_step), (2.5, 2.5))
+        self.assertEqual((options.pitch_step, options.yaw_step), (5, 5))
+        options.yaw_step = 0.1
+        limited = group_search_options(options)
+        self.assertEqual((limited.pitch_step, limited.yaw_step), (5, 0.1))
+
     def test_competing_minima_keep_their_own_pose_and_depth(self):
         vertical = np.eye(4)
         horizontal = np.array([[0., 0, 1, -45], [0, 1, 0, 0], [-1, 0, 0, 45], [0, 0, 0, 1]])
