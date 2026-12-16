@@ -11,6 +11,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/lazyimport.py
   OpenLIFULib/parameter_node_utils.py
   OpenLIFULib/registered_overlay.py
+  OpenLIFULib/reference_fit.py
   OpenLIFULib/rejected_sites.py
   OpenLIFULib/rejection_display.py
   OpenLIFULib/overlay_sampling.py
