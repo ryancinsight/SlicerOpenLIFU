@@ -10,6 +10,7 @@ from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
 from OpenLIFULib.lazyimport import openlifu_lz
 from OpenLIFULib.overlay_preview import is_phantom
 from OpenLIFULib.phantom_placement import append_fit, propose
+from OpenLIFULib.steering_display import SteeringDisplay
 from OpenLIFULib.steering_geometry import Envelope, array_points, pose_difference, rigid_pose
 from OpenLIFULib.targets import get_target_candidates
 from OpenLIFULib.transducer_tracking_results import (
@@ -116,6 +117,8 @@ class PhantomCoverage:
         )
         self.proposal = None
         self.message = ""
+        self.active = False
+        self.display = SteeringDisplay(self.panels, self.schedule)
         panel = self.panels[0]
         actions = qt.QHBoxLayout()
         panel.layout.insertLayout(2, actions)
@@ -154,6 +157,12 @@ class PhantomCoverage:
     def schedule(self, *args):
         self.timer.start(80)
 
+    def set_active(self, active):
+        self.active = active
+        if not active:
+            self.display.remove_models()
+        self.schedule()
+
     def stop_observing(self):
         self.timer.stop()
         for node, tag in self.observers:
@@ -162,6 +171,7 @@ class PhantomCoverage:
 
     def clear(self):
         self.stop_observing()
+        self.display.clear()
         self.cache.clear()
         self.proposal = None
         self.message = ""
@@ -254,6 +264,7 @@ class PhantomCoverage:
                 raise ValueError("Preview or add targets first.")
             with BusyCursor():
                 self.proposal = propose(session, points, limits)
+                self.display.key = "Proposal"
         except Exception as exc:
             self.message = f"Placement unavailable. {exc}"
         self.refresh()
@@ -268,6 +279,7 @@ class PhantomCoverage:
                 raise ValueError("Localization already exists. Keep the measured pose and compare coverage.")
             with BusyCursor():
                 append_fit(self.planning, session, self.proposal, get_target_candidates(), self.limits())
+                self.display.key = "Planned"
             self.discard()
         except Exception as exc:
             self.message = f"Could not add the fit. {exc}"
@@ -281,6 +293,7 @@ class PhantomCoverage:
             self.discard()
             self.message = "Targets or inputs changed. Find a placement again."
         if not len(points):
+            self.display.clear()
             return "Preview an overlay or add session targets to check coverage."
         poses = {key: (label, pose) for key, label, pose in self.placements(session)}
         lines = [f"{source}  ·  {len(points)} centres"]
@@ -314,6 +327,8 @@ class PhantomCoverage:
             before, after = inside["Planned"], inside["Localized"]
             lines.append(f"Centres lost {(before & ~after).sum()}   ·   gained {(after & ~before).sum()}")
             lines.append(difference_text(poses["Planned"][1], poses["Localized"][1]))
+        if self.active:
+            self.display.draw(poses, points, nodes, limits)
         return "\n".join(lines)
 
     def refresh(self):
@@ -329,13 +344,16 @@ class PhantomCoverage:
         self.find.setEnabled(False)
         self.use.setEnabled(False)
         if self.localization._running_wizard:
+            self.display.clear()
             text = "Waiting for localization to finish."
         else:
             try:
                 text = self.report(session)
             except (ValueError, RuntimeError) as exc:
+                self.display.clear()
                 text = f"Coverage unavailable. {exc}"
             except Exception:
+                self.display.clear()
                 logging.exception("Unable to compare phantom placements")
                 text = "Coverage unavailable. Check the session inputs."
         self.dismiss.setVisible(bool(self.proposal or self.message))

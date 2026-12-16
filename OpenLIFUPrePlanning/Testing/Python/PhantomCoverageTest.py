@@ -139,6 +139,40 @@ class PhantomCoverageTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 propose(self.session, self.preview.points, Envelope())
 
+    def test_envelope_and_outside_markers_follow_pose_and_visibility(self):
+        self.controller.set_active(True)
+        self.display()
+        view = self.controller.display
+        self.assertEqual(view.key, "Localized")
+        self.assertEqual(len(view.locations), 1)
+        self.assertEqual(self.a.misses.count, 2)
+        self.assertFalse(view.envelope.GetSaveWithScene())
+        self.assertFalse(view.outside.GetSelectable())
+        np.testing.assert_allclose(view.envelope.GetPolyData().GetBounds(), [-20, 20, -20, 20, 30, 110],
+                                   atol=1e-5)
+        turned = np.array([[0., 0, 1, 1], [0, 1, 0, -2], [-1, 0, 0, 3], [0, 0, 0, 1]])
+        slicer.util.updateTransformMatrixFromArray(self.tracked, turned)
+        self.display()
+        np.testing.assert_allclose(view.envelope.GetPolyData().GetBounds(), [31, 111, -22, 18, -17, 23],
+                                   atol=1e-5)
+        self.assertEqual(len(view.locations), 3)
+        self.a.choice.setCurrentIndex(self.a.choice.findText("Planned"))
+        self.display()
+        self.assertEqual(self.b.choice.currentText, "Planned")
+        self.assertEqual(len(view.locations), 1)
+        self.a.spins[0].setValue(25)
+        self.display()
+        self.assertIsNone(view.outside)
+        model = view.envelope
+        self.b.show.setChecked(False)
+        self.display()
+        self.assertFalse(self.a.show.checked)
+        self.assertIsNone(model.GetScene())
+        self.a.show.setChecked(True)
+        self.display()
+        self.controller.set_active(False)
+        self.assertIsNone(view.envelope)
+
     def test_unsaved_manual_target_is_counted(self):
         self.preview.points = None
         self.assertIn("1/1 centres", self.display())

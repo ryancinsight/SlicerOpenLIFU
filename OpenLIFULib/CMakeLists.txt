@@ -13,6 +13,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/registered_overlay.py
   OpenLIFULib/overlay_sampling.py
   OpenLIFULib/steering_geometry.py
+  OpenLIFULib/steering_display.py
   OpenLIFULib/phantom_coverage.py
   OpenLIFULib/phantom_placement.py
   OpenLIFULib/ellipsoid_display.py
