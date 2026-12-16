@@ -32,6 +32,7 @@ class CTEarReview:
         self.viewer = viewer
         self.model = self.key = self.pair = None
         self.observers = []
+        self.reset_shapes()
         self.button = qt.QPushButton("Find ears on CT")
         self.button.setToolTip("Find bilateral ear landmarks on the registered CT. Phantom review only.")
         self.button.clicked.connect(self.find)
@@ -64,8 +65,9 @@ class CTEarReview:
         close.clicked.connect(self.dialog.reject)
         layout.addWidget(close)
 
-    def _inputs(self):
-        session = self.viewer.logic.getParameterNode().loaded_session
+    def _inputs(self, session=None):
+        if session is None:
+            session = self.viewer.logic.getParameterNode().loaded_session
         nodes = self.viewer.overlay_nodes
         if (not self.viewer.session_pair or session is None or len(nodes) != 2
                 or session.session.session.attrs.get("phantom") is not True
@@ -80,6 +82,40 @@ class CTEarReview:
         key = tuple((node.GetID(), node.GetImageData().GetMTime(), tuple(grid[1].flat))
                     for node, grid in zip(nodes, (mr_grid, ct_grid)))
         return ct, ct_grid[1], key
+
+    def reset_shapes(self):
+        self.shape_inputs = self.shapes = self.signature = None
+
+    def build_shapes(self, session):
+        """Reuse current landmarks or detect them on this registered pair."""
+        import hashlib
+
+        from OpenLIFULib.ear_landmarks import find_ear_candidates
+        from OpenLIFULib.ear_screen import EarVoxels
+        from OpenLIFULib.ear_segmentation import include_mr, segment_ears
+        from OpenLIFULib.registered_overlay import read_mr_ears
+
+        ct, matrix, key = self._inputs(session)
+        folder = self.viewer.draft_folder
+        path = folder / "mr_ears.nii.gz" if folder else None
+        draft = None
+        if path and path.is_file():
+            stat = path.stat()
+            draft = (path, stat.st_size, stat.st_mtime_ns)
+        inputs = (key, draft)
+        if self.shape_inputs != inputs:
+            with BusyCursor():
+                data = slicer.util.arrayFromVolume(ct).T
+                pair = self.pair if self.key == key else find_ear_candidates(data, matrix)
+                labels = segment_ears(data, matrix, pair)
+                if draft:
+                    labels = include_mr(labels, read_mr_ears(folder, session.volume_node)[0])
+                shapes = EarVoxels(labels, matrix)
+                # Persist a fingerprint only. Recompute and verify the masks on reload.
+                digest = hashlib.sha256(repr((shapes.key[:3], matrix.tolist())).encode()).hexdigest()
+                signature = ("CT+MR:" if draft else "CT:") + digest
+                self.shape_inputs, self.shapes, self.signature = inputs, shapes, signature
+        return self.shapes, self.signature
 
     def find(self, *args):
         self.clear()

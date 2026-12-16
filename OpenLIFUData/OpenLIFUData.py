@@ -1275,7 +1275,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.ct_ears = CTEarReview(self)
         self.ear_check = qt.QCheckBox("MR ears · partial")
         self.ear_check.setToolTip("Draft outer ears from the registered MR. Positions may differ on CT. "
-                                  "Visibility does not change the exclusion boxes or target regions.")
+                                  "Visibility does not change ear exclusions or target regions.")
         self.ear_check.toggled.connect(self.show_mr_ears)
         self.ear_actions = [self.session_bar.addWidget(self.ear_check)]
         for i, side in enumerate(("Left", "Right")):
@@ -1422,6 +1422,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.session_pair = False
         self.session_bar.hide()
         self.ct_ears.clear()
+        self.ct_ears.reset_shapes()
         self.ct_ears.action.setVisible(False)
         self.ear_node = None
         self.ear_ids = ()

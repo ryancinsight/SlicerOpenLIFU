@@ -8,6 +8,7 @@ from OpenLIFULib.steering_geometry import rigid_pose
 
 
 KEY = "phantom_ear_boxes_ras_mm"
+SHAPES = "phantom_ear_shapes"
 SIDES = ("left", "right")
 _SIGNS = np.asarray(list(product((-1., 1.), repeat=3)))
 _DIRECTIONS = np.asarray([v for v in product((-1., 0., 1.), repeat=3) if v > (0., 0., 0.)])
@@ -172,9 +173,22 @@ class EarScreen:
         return "Possible ear overlap · " + ", ".join(flags) if flags else "No geometric ear overlap flagged."
 
 
+def exclusions(session):
+    """A requested mask must be reproduced. Never substitute boxes on failure."""
+    attrs = session.session.session.attrs
+    if attrs.get("phantom") is not True or SHAPES not in attrs:
+        return ear_boxes(session)
+    import slicer
+    review = slicer.util.getModuleWidget("OpenLIFUData").ct_ears
+    shapes, signature = review.build_shapes(session)
+    if signature != attrs[SHAPES]:
+        raise ValueError("The saved ear shapes could not be reproduced. Check the pair and segment again.")
+    return shapes
+
+
 def session_screen(session, points):
-    boxes = ear_boxes(session)
-    if boxes is None:
+    geometry = exclusions(session)
+    if geometry is None:
         return None
     from openlifu import Point
     from openlifu.bf.focal_patterns import SinglePoint, Wheel
@@ -197,4 +211,4 @@ def session_screen(session, points):
     corners = np.asarray(array.get_corners(units="mm"))
     if corners.shape != (array.numelements(), 3, 4):
         raise ValueError("Invalid aperture corners.")
-    return EarScreen(boxes, bounds, corners.transpose(0, 2, 1).reshape(-1, 3), points, radius)
+    return EarScreen(geometry, bounds, corners.transpose(0, 2, 1).reshape(-1, 3), points, radius)
