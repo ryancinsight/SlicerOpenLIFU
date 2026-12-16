@@ -5,6 +5,38 @@ import math
 import numpy as np
 
 
+def select_matching_phantom_target(params, combo, previous):
+    """Follow a new phantom virtual fit once. Keep subsequent manual choices."""
+    session = params.loaded_session
+    if session is None or session.session.session.attrs.get("phantom") is not True:
+        return None
+    if params.loaded_solution is not None:
+        return previous
+    if not session.transducer_is_valid():
+        return None
+    array = session.get_transducer()
+    transform = array.transform_node
+    if transform is None:
+        return None
+    node_id = transform.GetAttribute("matching_transform")
+    if not node_id or transform.GetParentTransformNode() or not transform.GetScene():
+        return None
+    fit = transform.GetScene().GetNodeByID(node_id)
+    if (fit is None or fit.GetAttribute("isVirtualFitResult") != "1"
+            or fit.GetAttribute("VF:sessionID") != session.get_session_id()
+            or fit.GetParentTransformNode() or not array.is_matching_transform(fit)):
+        return None
+    target = fit.GetAttribute("VF:targetID")
+    if not target or (fit, target) == previous:
+        return previous
+    matches = [i for i in range(combo.count) if combo.itemData(i) is not None
+               and combo.itemData(i).GetName() == target]
+    if len(matches) != 1 or combo.itemData(matches[0]) not in session.target_nodes:
+        return None
+    combo.setCurrentIndex(matches[0])
+    return fit, target
+
+
 def prepare_phantom_protocol(protocol, array, target):
     """Keep the entire array in the grid without editing the session's saved settings.
 

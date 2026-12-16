@@ -41,7 +41,7 @@ from OpenLIFULib.util import (
     replace_widget,
 )
 from OpenLIFULib.notifications import notify
-from OpenLIFULib.phantom_simulation import prepare_phantom_protocol
+from OpenLIFULib.phantom_simulation import prepare_phantom_protocol, select_matching_phantom_target
 
 # These imports are deferred at runtime using openlifu_lz,
 # but are done here for IDE and static analysis purposes
@@ -106,6 +106,7 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         ScriptedLoadableModuleWidget.__init__(self, parent)
         VTKObservationMixin.__init__(self)  # needed for parameter node observation
         self.logic = None
+        self._last_phantom_fit = None
         self._parameterNode = None
         self._parameterNodeGuiTag = None
 
@@ -198,6 +199,9 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         # Make sure parameter node exists and observed
         self.initializeParameterNode()
         self.updateWorkflowControls()
+        self._last_phantom_fit = select_matching_phantom_target(
+            get_openlifu_data_parameter_node(), self.algorithm_input_widget.inputs_dict["Target"].combo_box,
+            self._last_phantom_fit)
 
     def exit(self) -> None:
         """Called each time the user opens a different module."""
