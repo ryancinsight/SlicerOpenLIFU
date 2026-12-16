@@ -247,10 +247,11 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
-        self.overlay_preview.cleanup()
-        # Localization's panel may already have been destroyed at app shutdown.
-        self.coverage.stop_observing()
+        # Removing preview models fires NodeRemoved synchronously. Stop the scene
+        # observers before the module registry and the localization UI disappear.
         self.removeObservers()
+        self.overlay_preview.cleanup()
+        self.coverage.stop_observing()
 
     def enter(self) -> None:
         """Called each time the user opens this module."""
