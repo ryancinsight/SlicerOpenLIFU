@@ -170,7 +170,10 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
 
     @display_errors
     def onLoadDatabaseClicked(self, checked:bool):
-        path = Path(self.ui.databaseDirectoryLineEdit.currentPath)
+        selected = self.ui.databaseDirectoryLineEdit.currentPath
+        if not selected or not selected.strip():
+            raise ValueError("Select a database directory before connecting.")
+        path = Path(selected)
 
         if not self.logic.path_is_openlifu_database_root(path):
             if not slicer.util.confirmYesNoDisplay(
@@ -385,7 +388,7 @@ class OpenLIFUDatabaseLogic(ScriptedLoadableModuleLogic):
         }
 
         for relative_path in required_structure:
-            if not (path / relative_path).exists():
+            if not (path / relative_path).is_file():
                 return False
 
         return True
@@ -394,6 +397,17 @@ class OpenLIFUDatabaseLogic(ScriptedLoadableModuleLogic):
     def copy_preinitialized_database(destination):
         destination = Path(destination)
         db_source = Path(slicer.util.getModuleWidget('OpenLIFUDatabase').resourcePath(os.path.join("openlifu-database", "empty_db")))
+
+        if not OpenLIFUDatabaseLogic.path_is_openlifu_database_root(db_source):
+            raise FileNotFoundError(f"Incomplete OpenLIFU database template at {db_source}.")
+
+        # A missing index can indicate an incomplete database. Never overwrite
+        # the remaining records or silently combine them with empty indexes.
+        for entry in db_source.iterdir():
+            target = destination / entry.name
+            if target.is_symlink() or (target.exists() and (
+                    not entry.is_dir() or not target.is_dir() or any(target.iterdir()))):
+                raise FileExistsError(f"Existing database files at {target}. Choose an empty directory.")
 
         destination.mkdir(parents=True, exist_ok=True)
 
@@ -410,7 +424,10 @@ class OpenLIFUDatabaseLogic(ScriptedLoadableModuleLogic):
                 src_file = Path(root) / file
                 dest_file = dest_root / file
 
-                shutil.copy2(src_file, dest_file) # Copy file with metadata (preserves timestamps and permissions)
+                # Exclusive creation also protects files added after preflight.
+                with src_file.open("rb") as source, dest_file.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                shutil.copystat(src_file, dest_file)
                 copied_paths.append(dest_file)
 
         # Set permissions only on **newly copied files** (in case they existed)

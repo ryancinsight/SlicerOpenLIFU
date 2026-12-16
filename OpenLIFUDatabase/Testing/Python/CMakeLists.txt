@@ -1,2 +1,3 @@
 
 slicer_add_python_unittest(SCRIPT SessionLoadCacheTest.py)
+slicer_add_python_unittest(SCRIPT DatabaseLifecycleTest.py)
