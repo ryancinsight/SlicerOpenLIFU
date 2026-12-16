@@ -12,6 +12,18 @@ from OpenLIFULib.phantom_placement import candidate_bounds, pattern_points, rank
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points
 
 
+class OffscreenEditor:
+    """Run real modal editor tests without flashing dialogs on the desktop."""
+    def __getattr__(self, name):
+        return getattr(qt, name)
+
+    @staticmethod
+    def QDialog(parent):
+        dialog = qt.QDialog(parent)
+        dialog.setAttribute(qt.Qt.WA_DontShowOnScreen, True)
+        return dialog
+
+
 class PhantomCoverageTest(unittest.TestCase):
     def setUp(self):
         def add(kind):
@@ -126,6 +138,7 @@ class PhantomCoverageTest(unittest.TestCase):
         self.display()
         self.assertIsNone(c.display.envelope)
 
+    @patch("OpenLIFULib.ear_review.qt", OffscreenEditor())
     def test_ear_editor_accepts_only_increasing_coordinates(self):
         from OpenLIFULib.ear_review import edit_bounds
         values = np.array([[[-10, -2, -5], [-5, 1, 7]], [[4, -2, -5], [10, 2, 5]]])
@@ -149,6 +162,7 @@ class PhantomCoverageTest(unittest.TestCase):
         self.assertEqual(clicks, [True])
         np.testing.assert_array_equal(result, values)
 
+    @patch("OpenLIFULib.ear_review.qt", OffscreenEditor())
     def test_mr_button_expands_only_and_requires_accept(self):
         from OpenLIFULib.ear_review import edit_bounds
 
@@ -599,6 +613,154 @@ class PhantomCoverageTest(unittest.TestCase):
             self.assertTrue((choice.bounds.preview_limits().margins(foci) >= 0).all())
         self.assertEqual(len(rank_placements(points, [behind], Envelope(), self.wheel, "mm")), 1)
         self.assertEqual(len(rank_placements(points, [vertical], Envelope(), None, "mm")), 1)
+
+    def test_blocked_map_is_transient_and_never_a_proposal(self):
+        from OpenLIFULib.ear_screen import NoPassingPose
+        from OpenLIFULib.phantom_placement import RejectionReview
+        from OpenLIFULib.rejected_sites import Rejections
+        c = self.controller
+        c.set_active(True)
+        self.display()
+        self.assertEqual(c.mode, "preview")
+        hits = np.full((3, 3), np.nan)
+        hits[0] = [0, 0, 1]
+        stats = Rejections(np.eye(3), np.array([1, 2, 0]), hits, 3, np.array([1]), (8, 0))
+        error = NoPassingPose("No sampled pose passed")
+        error.review = RejectionReview(self.preview.points.copy(), c.limits(), ("same",), stats)
+        with patch.object(c, "action_session", return_value=self.session), patch(
+                "OpenLIFULib.phantom_coverage.propose", side_effect=error), patch(
+                "OpenLIFULib.phantom_placement.source_key", return_value=("same",)) as key:
+            c.search()
+            self.assertIn("No sampled pose", self.display())
+            self.assertIsNone(c.proposal)
+            self.assertTrue(c.use.isHidden())
+            self.assertFalse(c.use.enabled)
+            view = c.rejected
+            self.assertEqual(view.choice.currentText, "Blocked · Preview #2")
+            self.assertEqual(len(view.models), 3)
+            for model in view.models:
+                self.assertFalse(model.GetDisplayNode().GetVisibility2D())
+                self.assertFalse(model.GetSelectable() or model.GetSaveWithScene())
+                self.assertGreater(model.GetPolyData().GetNumberOfPoints(), 0)
+            old = list(view.models)
+            view.show.setChecked(False)
+            self.display()
+            self.assertFalse(view.models)
+            self.assertFalse(any(m.GetScene() for m in old))
+            self.assertIs(view.review, error.review)
+            view.show.setChecked(True)
+            self.display()
+            self.assertEqual(len(view.models), 3)
+            c.set_active(False)
+            self.assertFalse(view.models)
+            c.set_active(True)
+            self.display()
+            key.return_value = ("edited housing",)
+            view.inspect()
+            self.assertIsNone(view.review)
+            self.assertFalse(view.models)
+            key.return_value = ("same",)
+            c.search()
+            self.a.spins[0].setValue(25)
+            self.display()
+            self.assertIsNone(view.review)
+            self.assertFalse(view.models)
+            self.assertIn("inputs changed", self.a.status.text)
+
+    def test_group_rejection_attaches_only_with_registered_masks(self):
+        from openlifu import Transducer
+        from openlifu.virtual_fit import VirtualFitOptions
+        from OpenLIFULib.ear_screen import NoPassingPose
+        from OpenLIFULib.phantom_placement import propose
+        import vtk
+        options = VirtualFitOptions()
+        self.session.get_protocol = lambda: Obj(protocol=Obj(virtual_fit_options=options, focal_pattern=self.wheel))
+        sphere = vtk.vtkSphereSource()
+        sphere.Update()
+        mesh = Obj(GetPolyData=sphere.GetOutput, GetParentTransformNode=lambda: None, GetID=lambda: "mesh")
+        array = Transducer(units="mm")
+        self.session.get_transducer = lambda: Obj(transducer=Obj(transducer=array), body_model_node=mesh)
+        slicer.util.updateVolumeFromArray(self.volume, np.zeros((3, 4, 5)))
+
+        def reject(poses):
+            raise NoPassingPose("blocked")
+
+        screen = Obj(filter_poses=reject, key=(), shapes=None, air=True, orbits=True)
+        with patch("OpenLIFULib.phantom_placement.get_skin_segmentation", return_value=mesh), patch(
+                "openlifu.run_virtual_fit", return_value=[np.eye(4)]), patch(
+                "OpenLIFULib.phantom_placement.session_screen", return_value=screen), patch(
+                "OpenLIFULib.phantom_placement.inspect_rejections") as diagnose:
+            with self.assertRaises(NoPassingPose) as blocked:
+                propose(self.session, self.preview.points, Envelope())
+            self.assertIsNone(blocked.exception.review)
+            diagnose.assert_not_called()
+            screen.shapes = True
+            with self.assertRaises(NoPassingPose) as blocked:
+                propose(self.session, self.preview.points, Envelope())
+            review = blocked.exception.review
+            self.assertTrue(review.matches(self.session, self.preview.points, Envelope()))
+            self.assertIs(review.result, diagnose.return_value)
+            sphere.GetOutput().Modified()
+            self.assertFalse(review.matches(self.session, self.preview.points, Envelope()))
+
+    def test_reference_ui_keeps_target_identity_and_discards_after_edits(self):
+        from OpenLIFULib.phantom_placement import Placement, Proposal, RejectionReview, target_keys
+        from OpenLIFULib.reference_fit import Reference
+        c = self.controller
+        target = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode")
+        self.addCleanup(slicer.mrmlScene.RemoveNode, target)
+        target.AddControlPoint(4, 1, 50)
+        c.set_active(True)
+        self.display()
+        points, _, nodes = c.targets(self.session)
+        pose = np.eye(4)
+        review = RejectionReview(points.copy(), c.limits(), (), None, np.stack([pose]))
+        result = Reference(pose.copy(), np.array([0]), 0, 0, 1, False)
+        proposal = Proposal(points.copy(), [Placement("Reference", pose)], 1, c.limits(), (),
+                            reference=result, target_keys=target_keys(nodes), ear_report="Reference only")
+        c.rejected.review = review
+        with patch.object(c, "action_session", return_value=self.session), patch(
+                "OpenLIFULib.phantom_coverage.propose_reference", return_value=proposal), patch(
+                "OpenLIFULib.phantom_placement.source_key", return_value=()), patch(
+                "OpenLIFULib.phantom_coverage.append_fit") as add:
+            c.search_reference()
+            self.assertIs(c.proposal, proposal)
+            self.assertIsNone(c.rejected.review)
+            self.assertIn("all-target search is still blocked", self.display())
+            self.assertEqual(c.use.text, "Add reference fit")
+            add.assert_not_called()
+            target.SetName("Renamed")
+            self.display()
+            self.assertIsNone(c.proposal)
+            self.assertTrue(c.use.isHidden())
+            add.assert_not_called()
+
+    def test_handoff_rechecks_reference_and_rejects_stale_name(self):
+        from OpenLIFULib.phantom_placement import Placement, Proposal, append_fit, target_keys
+        from OpenLIFULib.reference_fit import Reference
+        pose = np.eye(4)
+        ref = Reference(pose.copy(), np.array([0]), 0, 0, 1, False)
+        nodes = [self.target]
+        props = Proposal(np.array([[0., 0., 50.]]), [Placement("Reference", pose)], 1, Envelope(), (),
+                         reference=ref, target_keys=target_keys(nodes))
+        self.session.get_protocol = lambda: Obj(protocol=Obj(virtual_fit_options=Obj()))
+        screen = Obj(air=True, shapes=True, orbits=True)
+        with patch("OpenLIFULib.phantom_placement.source_key", return_value=()), patch(
+                "OpenLIFULib.phantom_placement.session_screen", return_value=screen), patch(
+                "OpenLIFULib.phantom_placement.registered_phantom", return_value=True), patch(
+                "OpenLIFULib.phantom_placement._housing", return_value=(None, None)), patch(
+                "OpenLIFULib.phantom_placement.check_reference", side_effect=ValueError("blocked")) as check:
+            with self.assertRaisesRegex(ValueError, "blocked"):
+                append_fit(None, self.session, props, nodes, Envelope())
+            self.target.UnsetNthControlPointPosition(0)
+            self.assertEqual(self.target.GetNumberOfControlPoints(), 1)
+            with self.assertRaisesRegex(ValueError, "defined, single-point"):
+                append_fit(None, self.session, props, nodes, Envelope())
+            self.target.SetNthControlPointPositionWorld(0, (0., 0., 50.))
+            self.target.SetName("Different")
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                append_fit(None, self.session, props, nodes, Envelope())
+            check.assert_called_once()
 
     def test_group_fit_uses_median_converts_lps_and_preserves_options(self):
         from OpenLIFULib.phantom_placement import propose

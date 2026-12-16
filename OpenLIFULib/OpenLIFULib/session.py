@@ -155,7 +155,11 @@ class SlicerOpenLIFUSession:
         # Load volume
         if session.attrs.get("review_ct_id"):
             # Keep the registered MR intact. Skin generation can derive its own mask.
-            volume_node = slicer.util.loadVolume(str(volume_info["data_abspath"]))
+            from OpenLIFULib.registered_overlay import read_registered_volume
+            path = str(volume_info["data_abspath"])
+            # A legacy non-NIfTI MR can still load alone if the linked pair fails preflight.
+            volume_node = (read_registered_volume(path, show=True)
+                           if path.lower().endswith((".nii", ".nii.gz")) else slicer.util.loadVolume(path))
             foreground_mask = None
         else:
             volume_node, foreground_mask = load_volume_and_threshold_background(volume_info['data_abspath'])

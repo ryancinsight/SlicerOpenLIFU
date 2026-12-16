@@ -11,12 +11,20 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/lazyimport.py
   OpenLIFULib/parameter_node_utils.py
   OpenLIFULib/registered_overlay.py
+  OpenLIFULib/reference_fit.py
+  OpenLIFULib/rejected_sites.py
+  OpenLIFULib/rejection_display.py
   OpenLIFULib/overlay_sampling.py
   OpenLIFULib/steering_geometry.py
   OpenLIFULib/steering_display.py
   OpenLIFULib/phantom_coverage.py
   OpenLIFULib/phantom_placement.py
+  OpenLIFULib/placement_tool.py
+  OpenLIFULib/surface_drag.py
+  OpenLIFULib/placement_session.py
+  OpenLIFULib/placement_region.py
   OpenLIFULib/ear_screen.py
+  OpenLIFULib/housing_geometry.py
   OpenLIFULib/ear_landmarks.py
   OpenLIFULib/ear_segmentation.py
   OpenLIFULib/ct_air.py

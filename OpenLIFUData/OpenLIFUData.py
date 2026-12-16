@@ -1318,7 +1318,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
                                              foregroundOpacity=self.session_opacity.value / 100.0)
 
     def attach_session_ct(self, session, mr):
-        from OpenLIFULib.registered_overlay import check_grid, node_grid, preflight, review_mask_folder
+        from OpenLIFULib.registered_overlay import check_grid, node_grid, preflight, read_registered_volume, review_mask_folder
 
         db = get_cur_db()
         ct_id = session.attrs["review_ct_id"]
@@ -1329,7 +1329,7 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         path = Path(info["data_abspath"])
         preflight([mr_path, path])
         folder = review_mask_folder(mr_path)
-        ct = slicer.util.loadVolume(str(path), properties={"show": False})
+        ct = read_registered_volume(path)
         try:
             check_grid(*node_grid(mr), *node_grid(ct))
             ct.SetName(info["name"] + " (review)")
