@@ -19,6 +19,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/ear_screen.py
   OpenLIFULib/ear_landmarks.py
   OpenLIFULib/ear_segmentation.py
+  OpenLIFULib/ct_air.py
   OpenLIFULib/ct_ear_review.py
   OpenLIFULib/ear_review.py
   OpenLIFULib/phantom_simulation.py
