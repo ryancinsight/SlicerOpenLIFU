@@ -29,6 +29,10 @@ class PhantomCoverageTest(unittest.TestCase):
         self.target.AddControlPoint(0, 0, 50)
         for key, value in (("targetID", self.target.GetName()), ("sessionID", "test"), ("approvalStatus", "0")):
             self.fit.SetAttribute("VF:" + key, value)
+        self.fit.SetAttribute("VF:rank", "1")
+        self.fit.SetAttribute("DisplayName", "Virtual Fit 1")
+        self.fit.CreateDefaultDisplayNodes()
+        self.addCleanup(slicer.mrmlScene.RemoveNode, self.fit.GetDisplayNode())
         self.fit.SetAttribute("isVirtualFitResult", "1")
         self.fit.SetName("Plan fixture")
         self.preview = Obj(points=np.array([[0., 0, 50], [19.5, 0, 50], [21, 0, 50]]),
@@ -103,6 +107,37 @@ class PhantomCoverageTest(unittest.TestCase):
         self.session.session.session.attrs["phantom"] = False
         self.assertEqual(self.display(), "")
         self.assertFalse(self.controller.observers)
+
+    def test_group_fit_uses_median_converts_lps_and_preserves_options(self):
+        from OpenLIFULib.phantom_placement import propose
+        from OpenLIFULib.steering_geometry import Envelope
+        from openlifu.virtual_fit import VirtualFitOptions
+        from openlifu import Transducer
+
+        options = VirtualFitOptions()
+        transducer = Transducer()
+        self.session.get_protocol = lambda: Obj(protocol=Obj(virtual_fit_options=options))
+        self.session.get_transducer = lambda: Obj(transducer=Obj(transducer=transducer))
+        slicer.util.updateVolumeFromArray(self.volume, np.zeros((2, 3, 4)))
+        skin = Obj(GetParentTransformNode=lambda: None, GetID=lambda: "mesh",
+                   GetPolyData=lambda: Obj(GetNumberOfPoints=lambda: 5, GetMTime=lambda: 1))
+        second = np.eye(4)
+        second[0, 3] = -10
+        with patch("OpenLIFULib.phantom_placement.get_skin_segmentation", return_value=skin), \
+                patch("openlifu.run_virtual_fit", return_value=[np.eye(4), second]) as fit:
+            result = propose(self.session, self.preview.points, Envelope())
+            self.assertEqual(result.count, 2)
+            np.testing.assert_allclose(fit.call_args.kwargs["target_RAS"], [19.5, 0, 50])
+            self.assertGreater(fit.call_args.kwargs["options"].top_n_candidates, options.top_n_candidates)
+            self.assertEqual(options.top_n_candidates, 4)
+            self.assertEqual(result.pose[0, 3], 10)
+            self.assertTrue(result.matches(self.session, self.preview.points))
+            self.assertFalse(result.matches(self.session, self.preview.points + 1))
+            self.volume.SetOrigin(1, 0, 0)
+            self.assertFalse(result.matches(self.session, self.preview.points))
+            fit.return_value = []
+            with self.assertRaises(ValueError):
+                propose(self.session, self.preview.points, Envelope())
 
     def test_unsaved_manual_target_is_counted(self):
         self.preview.points = None

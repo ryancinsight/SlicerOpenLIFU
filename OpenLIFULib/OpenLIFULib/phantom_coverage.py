@@ -1,4 +1,4 @@
-"""Read-only comparison of fixed placements in explicitly marked phantom sessions."""
+"""Geometric comparison of fixed placements in explicitly marked phantom sessions."""
 import logging
 
 import numpy as np
@@ -9,10 +9,13 @@ import vtk
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
 from OpenLIFULib.lazyimport import openlifu_lz
 from OpenLIFULib.overlay_preview import is_phantom
+from OpenLIFULib.phantom_placement import append_fit, propose
 from OpenLIFULib.steering_geometry import Envelope, array_points, pose_difference, rigid_pose
 from OpenLIFULib.targets import get_target_candidates
-from OpenLIFULib.transducer_tracking_results import TransducerTrackingTransformType
-from OpenLIFULib.util import get_openlifu_data_parameter_node
+from OpenLIFULib.transducer_tracking_results import (
+    TransducerTrackingTransformType, get_transducer_tracking_result_nodes_in_scene,
+)
+from OpenLIFULib.util import BusyCursor, get_openlifu_data_parameter_node
 from OpenLIFULib.virtual_fit_results import get_approval_from_virtual_fit_result_node
 
 
@@ -111,6 +114,24 @@ class PhantomCoverage:
             CoveragePanel(planning.ui.permissionsWidget1, 1, self),
             CoveragePanel(localization.ui.permissionsWidget, 0, self),
         )
+        self.proposal = None
+        self.message = ""
+        panel = self.panels[0]
+        actions = qt.QHBoxLayout()
+        panel.layout.insertLayout(2, actions)
+        self.find = qt.QPushButton("Find one placement")
+        self.find.setToolTip("Fit the surface around the target median. Rank protocol candidates by "
+                             "centre count, then worst margin. Does not select or approve a fit.")
+        self.find.clicked.connect(self.search)
+        actions.addWidget(self.find)
+        self.use = qt.QPushButton("Add as virtual fit")
+        self.use.setToolTip("Append an unapproved fit for the in-range target closest to the median. "
+                            "Existing fits are kept. Approvals remain per target.")
+        self.use.clicked.connect(self.use_fit)
+        actions.addWidget(self.use)
+        self.dismiss = qt.QPushButton("Dismiss")
+        self.dismiss.clicked.connect(self.discard)
+        actions.addWidget(self.dismiss)
         self.edit(None)
 
     def edit(self, source):
@@ -142,6 +163,8 @@ class PhantomCoverage:
     def clear(self):
         self.stop_observing()
         self.cache.clear()
+        self.proposal = None
+        self.message = ""
         self.volume = None
         for panel in self.panels:
             panel.box.hide()
@@ -201,15 +224,75 @@ class PhantomCoverage:
             self.cache[key] = signature, xyz, pattern_points(pattern, xyz, units)
         return self.cache[key][2]
 
+    def discard(self, *args):
+        self.proposal = None
+        self.message = ""
+        self.schedule()
+
+    def action_session(self):
+        params = get_openlifu_data_parameter_node()
+        session = params.loaded_session
+        if not is_phantom(session) or self.volume != session.volume_node:
+            raise ValueError("Open a phantom session first.")
+        if self.localization._running_wizard or self.planning._vf_interaction_in_progress:
+            raise ValueError("Finish localization or manual fitting first.")
+        interaction = slicer.mrmlScene.GetNodeByID("vtkMRMLInteractionNodeSingleton")
+        if interaction.GetCurrentInteractionMode() == interaction.Place:
+            raise ValueError("Finish manual placement first.")
+        if params.loaded_solution or slicer.util.getModuleLogic("OpenLIFUSonicationPlanner").solution_analysis_exists():
+            raise ValueError("Close the active solution first.")
+        return session
+
+    def search(self, *args):
+        self.discard()
+        try:
+            session = self.action_session()
+            limits = self.limits()
+            self.stop_observing()
+            points, _, _ = self.targets(session)
+            if not len(points):
+                raise ValueError("Preview or add targets first.")
+            with BusyCursor():
+                self.proposal = propose(session, points, limits)
+        except Exception as exc:
+            self.message = f"Placement unavailable. {exc}"
+        self.refresh()
+
+    def use_fit(self, *args):
+        try:
+            session = self.action_session()
+            if (self.proposal is None or self.planning.overlay_preview.points is not None
+                    or not self.planning.ui.virtualfitButton.isEnabled()):
+                raise ValueError("Add the preview to Targets and check virtual fitting inputs first.")
+            if list(get_transducer_tracking_result_nodes_in_scene(session_id=session.get_session_id())):
+                raise ValueError("Localization already exists. Keep the measured pose and compare coverage.")
+            with BusyCursor():
+                append_fit(self.planning, session, self.proposal, get_target_candidates(), self.limits())
+            self.discard()
+        except Exception as exc:
+            self.message = f"Could not add the fit. {exc}"
+        self.refresh()
+
     def report(self, session):
         limits = self.limits()
         points, source, nodes = self.targets(session)
+        self.find.setEnabled(bool(len(points)))
+        if self.proposal and not self.proposal.matches(session, points):
+            self.discard()
+            self.message = "Targets or inputs changed. Find a placement again."
         if not len(points):
             return "Preview an overlay or add session targets to check coverage."
         poses = {key: (label, pose) for key, label, pose in self.placements(session)}
         lines = [f"{source}  ·  {len(points)} centres"]
+        if self.proposal:
+            poses["Proposal"] = (f"Median search · {self.proposal.count} protocol candidates",
+                                 self.proposal.pose)
+            if self.proposal.limits != limits:
+                lines.append("Placement held fixed. Search again to rank with these limits.")
         inside = {}
-        for key in ("Planned", "Localized"):
+        for key in ("Proposal", "Planned", "Localized"):
+            if key == "Proposal" and not self.proposal:
+                continue
             if key not in poses:
                 lines.append(f"{key}  ·  " + ("Select a virtual fit." if key == "Planned"
                                               else "No localization for the selected photoscan."))
@@ -218,7 +301,16 @@ class PhantomCoverage:
             xyz = array_points(points, pose)
             text, inside[key] = summary(limits, xyz, self.pattern(session, key, xyz))
             lines.append(f"{key}  ·  {label}\n{text}")
-        if len(inside) == 2:
+        if "Proposal" in inside:
+            if not inside["Proposal"].any():
+                lines.append("No centres inside at this placement.")
+            elif not nodes:
+                lines.append("Add to Targets to use this proposal in Virtual Fitting.")
+            elif list(get_transducer_tracking_result_nodes_in_scene(session_id=session.get_session_id())):
+                lines.append("Existing localization kept. The proposal is for comparison only.")
+            else:
+                self.use.setEnabled(True)
+        if "Planned" in inside and "Localized" in inside:
             before, after = inside["Planned"], inside["Localized"]
             lines.append(f"Centres lost {(before & ~after).sum()}   ·   gained {(after & ~before).sum()}")
             lines.append(difference_text(poses["Planned"][1], poses["Localized"][1]))
@@ -234,6 +326,8 @@ class PhantomCoverage:
             self.clear()
             self.volume = session.volume_node
             self.edit(None)
+        self.find.setEnabled(False)
+        self.use.setEnabled(False)
         if self.localization._running_wizard:
             text = "Waiting for localization to finish."
         else:
@@ -244,6 +338,10 @@ class PhantomCoverage:
             except Exception:
                 logging.exception("Unable to compare phantom placements")
                 text = "Coverage unavailable. Check the session inputs."
+        self.dismiss.setVisible(bool(self.proposal or self.message))
+        self.use.setVisible(bool(self.proposal))
+        if self.message:
+            text += "\n" + self.message
         for panel in self.panels:
             panel.status.setText(text)
             panel.box.show()

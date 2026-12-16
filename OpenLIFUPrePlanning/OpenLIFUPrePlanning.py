@@ -248,7 +248,8 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
         self.overlay_preview.cleanup()
-        self.coverage.clear()
+        # Localization's panel may already have been destroyed at app shutdown.
+        self.coverage.stop_observing()
         self.removeObservers()
 
     def enter(self) -> None:
@@ -262,6 +263,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
     def exit(self) -> None:
         """Called each time the user opens a different module."""
         self.overlay_preview.clear()
+        self.coverage.discard()
         # Do not react to parameter node changes (GUI will be updated when the user enters into the module)
         if self._parameterNode:
             self._parameterNode.disconnectGui(self._parameterNodeGuiTag)
