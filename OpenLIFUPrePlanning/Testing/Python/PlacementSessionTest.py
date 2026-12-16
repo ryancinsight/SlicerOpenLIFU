@@ -39,6 +39,7 @@ class PlacementSessionTest(unittest.TestCase):
         first = self.save()
         second = self.save()
         self.assertNotEqual(first.id, second.id)
+        self.assertIn("60% overlap", first.name)
         self.assertEqual(original, self.file.read_bytes())
         self.assertEqual(self.source.attrs[SIZES], {"old": [1, 1, 1]})
         self.assertEqual(first.attrs["review_ct_id"], "ct")

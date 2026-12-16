@@ -73,6 +73,14 @@ class PlacementTool:
         self.clear_button.clicked.connect(self.clear_all)
         self.clear_button.hide()
         parent.insertWidget(2, self.clear_button)
+        self.rebuild_actions = []
+        for container, index in ((parent, 2), (planning.ui.permissionsWidget2.layout(), 0)):
+            button = qt.QPushButton("Rebuild targets at 50% overlap…")
+            button.setToolTip("Use the saved pose, overlay and contour. Adjust overlap before saving a new session.")
+            button.clicked.connect(self.rebuild)
+            button.hide()
+            container.insertWidget(index, button)
+            self.rebuild_actions.append(button)
         planning.ui.permissionsWidget2.layout().insertWidget(0, self.shortcut)
         self.direct = qt.QPushButton("Auto-fit Expansion · 0.8 MPa")
         self.direct.setToolTip("Search skin position and roll for coverage after exclusions. Preview only.")
@@ -180,7 +188,11 @@ class PlacementTool:
         self.clear_button.setVisible(visible)
         self.shortcut.setVisible(visible)
         source = self.viewer.logic.getParameterNode().loaded_session if visible else None
-        self.direct.setVisible(bool(source and source.session.session.transducer_id == "openlifu_2x155"))
+        water = bool(source and source.session.session.transducer_id == "openlifu_2x155")
+        self.direct.setVisible(water)
+        saved = source.session.session.attrs.get(PLACEMENT) if water else None
+        for button in self.rebuild_actions:
+            button.setVisible(isinstance(saved, dict) and "response_id" in saved)
 
     def remember_target(self, node):
         # Single-point landmarks from other modules are not ours to delete.
@@ -228,7 +240,7 @@ class PlacementTool:
                     f"Remove all {len(nodes)} targets and {len(fits)} unapproved fits from this scene? "
                     "The registered images, masks and saved placement are kept. "
                     "Unsaved target edits will be lost. Saving this session will overwrite its target list. "
-                    "To change overlap without clearing, use Position transducer first.",
+                    "Changing overlap does not require clearing.",
                     "Clear all phantom targets"):
                 return
             # The confirmation can dispatch scene, session or access changes.
@@ -523,6 +535,41 @@ class PlacementTool:
         except Exception as exc:
             self.status.setText(str(exc))
 
+    def rebuild(self, *args):
+        """Reopen an existing screened placement for a separate, editable distribution."""
+        if self.volume is not None or not self.available():
+            return
+        try:
+            self.coverage.refresh()
+            session = self.coverage.action_session()
+            db = get_cur_db()
+            source = db.load_session(self.viewer.logic.subject, session.get_session_id())
+            saved = source.attrs[PLACEMENT]
+            if (not self.coverage.water or source.array_transform.units != "mm"
+                    or source.subject_id != session.get_subject_id() or "response_id" not in saved):
+                raise ValueError("Open a saved water placement in mm first.")
+            pose = np.diag([-1., -1., 1., 1.]) @ source.array_transform.matrix
+            self.begin()
+            if not self.drag:
+                return
+            if (self.db is not db or self.volume != session.volume_node or self.pose is None
+                    or self.region_index != REGIONS.index(saved["region"])
+                    or self.limits().key != saved["response_id"]
+                    or not np.allclose(self.pose, pose, rtol=0., atol=.0002)
+                    or not np.array_equal([s.value for s in self.widths], saved["diameters_ras_mm"])):
+                raise ValueError("Could not reproduce the saved skin contact and geometry. Reload the session.")
+            self.move.setChecked(False)
+            self.pressure.setValue(saved["pressure_MPa"])
+            self.overlap.setValue(50.)
+            self.set_pose(pose)
+            self.help_text.setText(
+                "Rebuilding at the saved pose. Adjust linear overlap, then save to a separate session. "
+                + self.help_text.text)
+        except Exception as exc:
+            if self.volume is not None:
+                self.stop()
+            slicer.util.errorDisplay(str(exc), "Cannot rebuild targets")
+
     def expansion_fit(self, *args):
         if self.volume is not None or not self.available():
             return
@@ -610,10 +657,10 @@ class PlacementTool:
         except Exception as exc:
             self.failed(f"Could not display the placement. {exc}")
 
-    def show_result(self, result):
+    def set_pose(self, pose):
         # Display roll relative to the superior tangent. Keep the sub-degree
         # remainder in the tangent so the next slider move cannot jump.
-        base = result.pose @ np.linalg.inv(self.stand)
+        base = pose @ np.linalg.inv(self.stand)
         x, y, z, point = base[:3].T
         up = [0., 0., 1.] if abs(z[2]) < .98 else [0., 1., 0.]
         zero = contact_pose(point, z, up, 0., np.eye(4))
@@ -623,7 +670,10 @@ class PlacementTool:
         self.drag.set_roll(roll)
         angle = np.deg2rad(roll)
         self.drag.move(point, z, np.sin(angle)*x + np.cos(angle)*y)
-        self.changed(result.pose)
+        self.changed(pose)
+
+    def show_result(self, result):
+        self.set_pose(result.pose)
         self.paint.stop()
         self.draw()
         if not self.check.isActive():

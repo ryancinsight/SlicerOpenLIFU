@@ -16,7 +16,7 @@ class PlacementToolTest(unittest.TestCase):
         t = self.tool = module.PlacementTool.__new__(module.PlacementTool)
         t.planning = MagicMock()
         t.job = None
-        t.manual, t.clear_button = {}, MagicMock()
+        t.manual, t.clear_button, t.rebuild_actions = {}, MagicMock(), []
         t.direct, t.auto, t.step, t.controls, t.move = (MagicMock() for _ in range(5))
         t.save = MagicMock(enabled=False)
         t.save.setEnabled.side_effect = lambda value: setattr(t.save, "enabled", value)
@@ -365,6 +365,49 @@ class PlacementToolTest(unittest.TestCase):
         self.assertEqual(roll, 42)
         np.testing.assert_allclose(module.contact_pose(*t.drag.move.call_args.args, roll, t.stand), pose, atol=1e-8)
         self.assertIn("74.0%", t.status.setText.call_args.args[0])
+
+    def rebuild_fixture(self, offset=0.):
+        t = self.tool
+        t.viewer, t.coverage = MagicMock(), MagicMock()
+        t.volume = None
+        t.available = lambda: True
+        t.pressure, t.overlap, t.set_pose = MagicMock(), MagicMock(), MagicMock()
+        t.help_text = MagicMock(text="Model assumptions.")
+        session = t.coverage.action_session.return_value
+        session.get_subject_id.return_value = "phantom"
+        saved = {"region": "Expansion", "pressure_MPa": .8, "response_id": "map",
+                 "diameters_ras_mm": [8., 8., 11.25], "overlap_percent": 60.}
+        db = MagicMock()
+        db.load_session.return_value = Obj(subject_id="phantom", attrs={module.PLACEMENT: saved},
+                                           array_transform=Obj(units="mm", matrix=np.diag([-1., -1., 1., 1.])))
+        def begin():
+            t.db, t.volume = db, session.volume_node
+            t.pose = np.eye(4)
+            t.pose[1, 3] = offset
+        t.begin = begin
+        t.limits = lambda: Obj(key="map")
+        t.stop = MagicMock()
+        with patch.object(module, "get_cur_db", return_value=db), patch.object(module, "slicer") as app:
+            t.rebuild()
+        db.write_session.assert_not_called()
+        self.assertEqual(saved["overlap_percent"], 60.)
+        return app
+
+    def test_rebuild_uses_saved_pose_and_preserves_source(self):
+        t = self.tool
+        app = self.rebuild_fixture()
+        app.util.errorDisplay.assert_not_called()
+        t.move.setChecked.assert_called_with(False)
+        t.pressure.setValue.assert_called_with(.8)
+        t.overlap.setValue.assert_called_with(50.)
+        np.testing.assert_array_equal(t.set_pose.call_args.args[0], np.eye(4))
+
+    def test_rebuild_rejects_fallback_pose(self):
+        t = self.tool
+        app = self.rebuild_fixture(2.)
+        t.stop.assert_called_once()
+        self.assertIn("saved skin contact", app.util.errorDisplay.call_args.args[0])
+        t.set_pose.assert_not_called()
 
     def test_protocol_access_matches_data(self):
         protocol = Obj(allowed_roles=["operator"])
