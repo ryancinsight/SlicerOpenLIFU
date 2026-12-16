@@ -67,5 +67,19 @@ class SlicerOpenLIFUSolution:
     def is_approved(self) -> bool:
         return self.solution.solution.approved
 
+    def is_multi_focus(self) -> bool:
+        # The pinned upstream package lacks the Dev interface guard. Keep the UI
+        # independent of it, including for older solutions missing a focus list.
+        data = self.solution.solution
+        if len(getattr(data, "foci", None) or []) > 1:
+            return True
+        for field in ("delays", "apodizations"):
+            shape = np.shape(getattr(data, field, None))
+            if len(shape) >= 2 and shape[0] > 1:
+                return True
+        return False
+
     def toggle_approval(self) -> None:
+        if not self.is_approved() and self.is_multi_focus():
+            raise ValueError("Multi-focus solutions are simulation only and cannot be approved for delivery.")
         self.solution.solution.approved = not self.solution.solution.approved

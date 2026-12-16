@@ -384,6 +384,9 @@ class OpenLIFUSonicationControlWidget(ScriptedLoadableModuleWidget, VTKObservati
         if solution is None:
             enabled = False
             tooltip = "To run a sonication, first generate and approve a solution in the sonication planning module."
+        elif solution.is_multi_focus():
+            enabled = False
+            tooltip = "Multi-focus solutions are simulation only."
         elif self._cur_device_connected_state != DeviceConnectedState.CONNECTED:
             enabled = False
             tooltip = "To send a sonication solution to the device, the LIFU device must be connected."
@@ -405,6 +408,9 @@ class OpenLIFUSonicationControlWidget(ScriptedLoadableModuleWidget, VTKObservati
         if solution is None:
             self.ui.runPushButton.enabled = False
             self.ui.runPushButton.setToolTip("To run a sonication, first generate and approve a solution in the sonication planning module.")
+        elif solution.is_multi_focus():
+            self.ui.runPushButton.enabled = False
+            self.ui.runPushButton.setToolTip("Multi-focus solutions are simulation only.")
         elif not solution.is_approved():
             self.ui.runPushButton.enabled = False
             self.ui.runPushButton.setToolTip("Cannot run because the currently active solution is not approved. It can be approved in the sonication planning module.")
@@ -497,6 +503,9 @@ class OpenLIFUSonicationControlWidget(ScriptedLoadableModuleWidget, VTKObservati
     @display_errors
     def onSendSonicationSolutionToDevicePushButtonClicked(self, checked=False):
         logging.debug("onSendSonicationSolutionToDevicePushButtonClicked() called")
+        solution = get_openlifu_data_parameter_node().loaded_solution
+        if solution is None or solution.is_multi_focus():
+            raise RuntimeError("A supported single-focus solution is required.")
 
         try:
             self.logic.cur_lifu_interface.set_solution(get_openlifu_data_parameter_node().loaded_solution.solution.solution)
@@ -528,6 +537,9 @@ class OpenLIFUSonicationControlWidget(ScriptedLoadableModuleWidget, VTKObservati
 
     def onRunClicked(self):
         logging.debug("onRunClicked() called")
+        solution = get_openlifu_data_parameter_node().loaded_solution
+        if solution is None or solution.is_multi_focus():
+            raise RuntimeError("A supported single-focus solution is required.")
         if not slicer.util.getModuleLogic('OpenLIFUData').validate_solution():
             raise RuntimeError("Invalid solution; not running sonication.")
         self.ui.runProgressBar.value = 0

@@ -511,6 +511,11 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
             self.ui.approveButton.setEnabled(False)
             self.ui.approveButton.setToolTip("There is no active solution to write the approval")
             self.ui.approveButton.setText("Approve solution")
+        elif data_parameter_node.loaded_solution.is_multi_focus():
+            revoke = data_parameter_node.loaded_solution.is_approved()
+            self.ui.approveButton.setEnabled(revoke)
+            self.ui.approveButton.setText("Revoke approval" if revoke else "Multi-focus · simulation only")
+            self.ui.approveButton.setToolTip("Multi-focus delivery is unsupported. Existing approvals can be revoked.")
         elif not self.logic.solution_analysis_exists():
             self.ui.approveButton.setEnabled(False)
             self.ui.approveButton.setToolTip("The solution cannot be approved because there is no solution analysis.")
@@ -626,7 +631,10 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         elif get_openlifu_data_parameter_node().loaded_solution is None:
             self.workflow_controls.can_proceed = False
             self.workflow_controls.status_text = "Compute a sonication solution to proceed."
-        elif  not get_openlifu_data_parameter_node().loaded_solution.is_approved():
+        elif get_openlifu_data_parameter_node().loaded_solution.is_multi_focus():
+            self.workflow_controls.can_proceed = False
+            self.workflow_controls.status_text = "Multi-focus simulation only. Device delivery is unsupported."
+        elif not get_openlifu_data_parameter_node().loaded_solution.is_approved():
             self.workflow_controls.can_proceed = False
             self.workflow_controls.status_text = "Approve a sonication solution to proceed."
         else:
