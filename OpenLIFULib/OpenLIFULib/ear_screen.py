@@ -65,6 +65,9 @@ class VoxelMask:
         return start, last
 
     def counts(self, points):
+        return self.membership(points).sum(axis=1)
+
+    def membership(self, points):
         inv = np.linalg.inv(self.affine)
         ijk = points @ inv[:3, :3].T + inv[:3, 3]
         # Count both neighbours for a point on a shared voxel face.
@@ -75,7 +78,7 @@ class VoxelMask:
             indices = np.where(corner, upper, lower)
             valid = ((indices >= 0) & (indices < self.labels.shape)).all(axis=1)
             hits[:, valid] |= self.labels[tuple(indices[valid].T)] == np.asarray(self.codes)[:, None]
-        return hits.sum(axis=1)
+        return hits
 
     def intersections(self, axes, low, high):
         # Project the physical voxel half-widths even on flipped and oblique grids.
@@ -266,26 +269,44 @@ class EarScreen:
         return "Possible overlap · " + ", ".join(flags) if flags else "No geometric overlap flagged."
 
 
+def registered_phantom(session):
+    attrs = session.session.session.attrs
+    return attrs.get("phantom") is True and "review_ct_id" in attrs
+
+
+def registered_regions(session):
+    if not registered_phantom(session):
+        return None, None
+    import slicer
+    review = slicer.util.getModuleWidget("OpenLIFUData").ct_ears
+    air, orbits = review.build_regions(session)
+    if not isinstance(air, AirVoxels) or not isinstance(orbits, OrbitalVoxels):
+        raise ValueError("Missing CT air or orbital masks.")
+    return air, orbits
+
+
 def exclusions(session):
     """A requested mask must be reproduced. Never substitute boxes on failure."""
     attrs = session.session.session.attrs
-    if attrs.get("phantom") is not True or SHAPES not in attrs:
+    if attrs.get("phantom") is not True or (SHAPES not in attrs and (
+            KEY in attrs or not registered_phantom(session))):
         return ear_boxes(session)
     import slicer
     review = slicer.util.getModuleWidget("OpenLIFUData").ct_ears
     shapes, signature = review.build_shapes(session)
-    if signature != attrs[SHAPES]:
+    if SHAPES in attrs and signature != attrs[SHAPES]:
         raise ValueError("The saved ear shapes could not be reproduced. Check the pair and segment again.")
     return shapes
 
 
-def session_screen(session, points):
+def session_screen(session, points, *, wrapper=None, protocol=None):
     geometry = exclusions(session)
     if geometry is None:
         return None
     from openlifu import Point
     from openlifu.bf.focal_patterns import SinglePoint, Wheel
-    wrapper = session.get_transducer()
+    if wrapper is None:
+        wrapper = session.get_transducer()
     array = wrapper.transducer.transducer
     body = wrapper.body_model_node
     if array.units != "mm" or body is None or body.GetPolyData() is None:
@@ -293,7 +314,9 @@ def session_screen(session, points):
     if body.GetParentTransformNode() != wrapper.transform_node:
         raise ValueError("Finish moving the transducer housing before ear screening.")
     bounds = np.asarray(body.GetPolyData().GetBounds()).reshape(3, 2).T
-    pattern = session.get_protocol().protocol.focal_pattern
+    if protocol is None:
+        protocol = session.get_protocol()
+    pattern = protocol.protocol.focal_pattern
     if type(pattern) is Wheel and pattern.distance_units == "mm":
         pattern.get_targets(Point(position=[0, 0, 1]))
         radius = pattern.spoke_radius
@@ -304,4 +327,6 @@ def session_screen(session, points):
     corners = np.asarray(array.get_corners(units="mm"))
     if corners.shape != (array.numelements(), 3, 4):
         raise ValueError("Invalid aperture corners.")
-    return EarScreen(geometry, bounds, corners.transpose(0, 2, 1).reshape(-1, 3), points, radius)
+    air, orbits = registered_regions(session)
+    return EarScreen(geometry, bounds, corners.transpose(0, 2, 1).reshape(-1, 3), points, radius,
+                     air=air, orbits=orbits)

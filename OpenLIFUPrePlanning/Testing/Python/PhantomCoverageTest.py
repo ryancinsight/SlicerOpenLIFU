@@ -236,6 +236,182 @@ class PhantomCoverageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "could not be reproduced"):
                 exclusions(self.session)
 
+    def test_automatic_no_pass_visibility_and_failure(self):
+        from OpenLIFULib.ear_screen import (KEY, AirVoxels, OrbitalVoxels, registered_regions)
+
+        attrs = self.session.session.session.attrs
+        attrs[KEY] = {"left": [[-12, -4, -3], [-7, 5, 8]], "right": [[6, -4, -3], [13, 5, 8]]}
+        self.assertEqual(registered_regions(self.session), (None, None))
+        attrs["review_ct_id"] = "test-ct"
+        labels = np.zeros((10, 3, 6), np.uint8)
+        labels[1, 1, 2], labels[8, 1, 4] = 1, 2
+        air = AirVoxels(np.minimum(labels, 1), np.eye(4))
+        orbits = OrbitalVoxels(labels, np.eye(4), [0, 1, 0])
+        from OpenLIFULib.phantom_coverage import blocked_centres
+        text, blocked = blocked_centres(air, np.array([[1, 1, 2]]), [self.target], ("air",))
+        self.assertTrue(blocked)
+        self.assertIn(self.target.GetName(), text)
+        self.assertIn("#2", blocked_centres(air, np.array([[0, 0, 0], [1, 1, 2]]), [], ("air",))[0])
+        viewer = Obj(ct_ears=Obj(build_regions=lambda session: (air, orbits)))
+        ears = self.controller.ears
+        with patch.object(slicer.util, "getModuleWidget", return_value=viewer):
+            ears.refresh(self.session, True)
+            self.assertTrue(ears.air.model.GetScene() and ears.orbits.model.GetScene())
+            ears.air.buttons[1].setChecked(False)
+            ears.refresh(self.session, True)
+            self.assertIsNone(ears.air.model)
+            self.assertFalse(ears.air.buttons[0].checked)
+            self.assertTrue(ears.orbits.model.GetScene())
+            self.assertEqual(registered_regions(self.session), (air, orbits))
+            viewer.ct_ears.build_regions = lambda session: (None, None)
+            with self.assertRaisesRegex(ValueError, "Missing CT"):
+                ears.refresh(self.session, True)
+            self.assertIsNone(ears.orbits.model)
+            attrs["phantom"] = False
+            self.assertEqual(registered_regions(self.session), (None, None))
+
+    def test_no_pass_cache_tracks_pair_revisions(self):
+        from OpenLIFULib.ct_ear_review import CTEarReview
+
+        ct = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode")
+        self.addCleanup(slicer.mrmlScene.RemoveNode, ct)
+        for node in (self.volume, ct):
+            slicer.util.updateVolumeFromArray(node, np.zeros((5, 3, 8), np.int16))
+        viewer = Obj(overlay_nodes=(self.volume, ct), session_bar=qt.QToolBar(),
+                     session_pair=True, draft_folder=None)
+        self.addCleanup(viewer.session_bar.deleteLater)
+        review = CTEarReview(viewer)
+        labels = np.zeros((8, 3, 5), np.uint8)
+        labels[0, 0, 0], labels[-1, -1, -1] = 1, 2
+        with patch("OpenLIFULib.ear_landmarks.find_ear_candidates"), patch(
+                "OpenLIFULib.orbit_regions.segment_orbits", return_value=(labels, [0, 1, 0])), patch(
+                "OpenLIFULib.ct_air.segment_air", return_value=np.minimum(labels, 1)) as air:
+            regions = review.build_regions(self.session)
+            self.assertIs(review.build_regions(self.session), regions)
+            air.assert_called_once()
+            self.volume.GetImageData().Modified()
+            self.assertIsNot(review.build_regions(self.session), regions)
+            air.side_effect = ValueError("bad volume")
+            ct.GetImageData().Modified()
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "bad volume"):
+                    review.build_regions(self.session)
+            self.assertEqual(air.call_count, 3)
+            ct.SetOrigin(15, 0, 0)
+            with self.assertRaisesRegex(ValueError, "Grid corners"):
+                review.build_regions(self.session)
+
+    def test_no_pass_grid_recovers_after_transform_removed(self):
+        from OpenLIFULib.ct_ear_review import CTEarReview
+        from OpenLIFULib.ear_screen import KEY
+
+        ct = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode")
+        self.addCleanup(slicer.mrmlScene.RemoveNode, ct)
+        for node in (self.volume, ct):
+            slicer.util.updateVolumeFromArray(node, np.zeros((5, 3, 8), np.int16))
+        viewer = self.preview.viewer
+        viewer.session_bar = qt.QToolBar()
+        self.addCleanup(viewer.session_bar.deleteLater)
+        viewer.overlay_nodes, viewer.session_pair = (self.volume, ct), True
+        viewer.ct_ears = CTEarReview(viewer)
+        attrs = self.session.session.session.attrs
+        attrs["review_ct_id"] = "test-ct"
+        attrs[KEY] = {"left": [[-12, -4, -3], [-7, 5, 8]], "right": [[6, -4, -3], [13, 5, 8]]}
+        labels = np.zeros((8, 3, 5), np.uint8)
+        labels[0, 0, 0], labels[-1, -1, -1] = 1, 2
+        c = self.controller
+        c.set_active(True, localization=True)
+        with patch.object(slicer.util, "getModuleWidget", return_value=viewer), patch.object(
+                c, "report", return_value="ready"), patch("OpenLIFULib.ear_landmarks.find_ear_candidates"), patch(
+                "OpenLIFULib.orbit_regions.segment_orbits", return_value=(labels, [0, 1, 0])), patch(
+                "OpenLIFULib.ct_air.segment_air", return_value=np.minimum(labels, 1)):
+            ct.SetAndObserveTransformNodeID(self.tracked.GetID())
+            self.assertIn("Coverage unavailable", self.display())
+            self.assertIsNone(c.ears.orbits.model)
+            c.timer.stop()
+            ct.SetAndObserveTransformNodeID(None)
+            self.assertTrue(c.timer.isActive())
+            self.assertEqual(self.display(), "ready")
+            self.assertIsNotNone(c.ears.orbits.model)
+
+    def test_single_screen_uses_selected_pattern_and_blocks_air(self):
+        from OpenLIFULib.ear_screen import AirVoxels
+        from OpenLIFULib.phantom_placement import single_fit_inputs
+        args = (self.session, self.volume, self.target, self.session.get_transducer(), self.session.get_protocol())
+        self.assertEqual(single_fit_inputs(*args), (None, None))
+        self.session.session.session.attrs["review_ct_id"] = "ct"
+        affine = np.eye(4)
+        affine[2, 3] = 50
+        air = AirVoxels(np.ones((1, 1, 1), np.uint8), affine)
+        with patch("OpenLIFULib.phantom_placement.session_screen",
+                   return_value=Obj(air=air, orbits=air, shapes=None)) as screen:
+            with self.assertRaisesRegex(ValueError, "inside CT air"):
+                single_fit_inputs(*args)
+            self.assertIs(screen.call_args.kwargs["wrapper"], args[-2])
+            self.assertIs(screen.call_args.kwargs["protocol"], args[-1])
+        self.target.SetAndObserveTransformNodeID(self.tracked.GetID())
+        with self.assertRaisesRegex(ValueError, "untransformed"):
+            single_fit_inputs(*args)
+
+    def test_single_ranking_converts_lps_and_filters_before_truncating(self):
+        from OpenLIFULib.ear_screen import EarScreen
+        from OpenLIFULib.phantom_placement import filter_single_fits
+        screen = EarScreen(np.array([[[-12, -1, -3], [-8, 1, -1]], [[80, 80, 80], [90, 90, 90]]]),
+                           [[-3, -3, -5], [3, 3, 0]], [[-1, -1, 0], [1, 1, 0]], [[0, 0, 50]], 1.)
+        poses = [np.eye(4) for _ in range(3)]
+        for x, pose in zip([10., -10., -15.], poses):
+            pose[0, 3] = x
+        kept = filter_single_fits(poses, screen, 1)
+        self.assertEqual(len(kept), 1)
+        self.assertIs(kept[0], poses[1])
+        with self.assertRaisesRegex(ValueError, "No sampled pose"):
+            filter_single_fits(poses[:1], screen, 1)
+
+    def test_single_rejection_precedes_clearing_existing_fits(self):
+        import OpenLIFUPrePlanning as module
+        from dataclasses import dataclass
+        from unittest.mock import Mock
+
+        @dataclass
+        class Options:
+            top_n_candidates: int = 2
+
+        transducer = self.session.get_transducer()
+        transducer.transducer.transducer.get_standoff_transform_in_units = lambda units: np.eye(4)
+        protocol = Obj(protocol=Obj(virtual_fit_options=Options()))
+        logic = Mock()
+        method = module.OpenLIFUPrePlanningLogic.virtual_fit
+        rejected = Mock()
+        rejected.filter_poses.side_effect = ValueError("No sampled pose")
+        for current in ("initial", "changed"):
+            with patch.object(module, "get_openlifu_data_parameter_node", return_value=Obj(
+                    loaded_session=self.session)), patch.object(module, "get_skin_segmentation", return_value=Mock()), patch.object(
+                    module, "single_fit_inputs", side_effect=[("initial", rejected), (current, rejected)]), patch.object(
+                    module, "openlifu_lz", return_value=Obj(run_virtual_fit=Mock(return_value=[np.eye(4)]))) as api:
+                with self.assertRaisesRegex(ValueError, "No sampled pose|inputs changed"):
+                    method(logic, protocol, transducer, self.volume, self.target, None, False)
+                self.assertEqual(api.return_value.run_virtual_fit.call_args.kwargs["options"].top_n_candidates, 10000)
+                self.assertEqual(protocol.protocol.virtual_fit_options.top_n_candidates, 2)
+                logic.clear_virtual_fit_results.assert_not_called()
+
+        selections = {"Volume": self.volume, "Target": self.target,
+                      "Transducer": transducer, "Protocol": protocol}
+        with patch.object(module, "get_openlifu_data_parameter_node", return_value=Obj(
+                loaded_session=self.session)), patch.object(module, "get_skin_segmentation", return_value=Mock()), patch.object(
+                module, "single_fit_inputs", return_value=("initial", rejected)), patch.object(
+                module, "openlifu_lz", return_value=Obj(run_virtual_fit=Mock(return_value=[np.eye(4)]))):
+            with self.assertRaisesRegex(ValueError, "selections changed"):
+                method(logic, protocol, transducer, self.volume, self.target, None, False,
+                       live_selection=lambda: {**selections, "Target": None})
+
+            def renamed():
+                self.target.SetName("changed while fitting")
+                return selections
+
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                method(logic, protocol, transducer, self.volume, self.target, None, False, live_selection=renamed)
+            logic.clear_virtual_fit_results.assert_not_called()
+
     def test_shape_regeneration_and_marker_independence(self):
         from OpenLIFULib.ct_ear_review import CTEarReview
 
