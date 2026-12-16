@@ -1,2 +1,3 @@
 
 slicer_add_python_unittest(SCRIPT PhantomSimulationTest.py)
+slicer_add_python_unittest(SCRIPT WheelGuardTest.py)
