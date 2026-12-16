@@ -80,7 +80,7 @@ def review_mask_folder(mr_path):
     return folder if folder.is_dir() else None
 
 
-def read_draft_mask(path, reference):
+def _read_labels(path, reference):
     import nibabel as nib
 
     image = nib.load(str(path))
@@ -89,10 +89,64 @@ def read_draft_mask(path, reference):
     ):
         raise ValueError("Draft mask requires an explicit transform in millimetres.")
     check_grid(*node_grid(reference), image.shape, image.affine)
-    values = np.asarray(image.dataobj)
+    return np.asarray(image.dataobj)
+
+
+def read_draft_mask(path, reference):
+    values = _read_labels(path, reference)
     if values.dtype.kind not in "ui" or values.min() != 0 or values.max() != 1:
         raise ValueError("Expected a nonempty binary draft mask.")
     return np.ascontiguousarray(values.T, dtype=np.uint8)
+
+
+def read_mr_ears(folder, mr):
+    """Return native IJK labels and bilateral RAS bounds including the voxel corners."""
+    labels = _read_labels(folder / "mr_ears.nii.gz", mr)
+    if labels.dtype.kind not in "ui" or labels.min() != 0 or labels.max() != 2:
+        raise ValueError("Expected background and two integer ear labels.")
+    _, affine = node_grid(mr)
+    half = np.abs(affine[:3, :3]).sum(axis=1) / 2
+    bounds = []
+    for code in (1, 2):
+        low, high = np.full(3, np.inf), np.full(3, -np.inf)
+        # Limit temporary coordinate arrays even for dense or malformed masks.
+        for k in range(labels.shape[2]):
+            i, j = np.nonzero(labels[:, :, k] == code)
+            if len(i):
+                ras = affine[:3, :3] @ np.array([i, j, np.full_like(i, k)]) + affine[:3, 3:]
+                low = np.minimum(low, ras.min(axis=1))
+                high = np.maximum(high, ras.max(axis=1))
+        if not np.isfinite(low).all():
+            raise ValueError("Both ear labels are required.")
+        bounds.append([low - half, high + half])
+    if bounds[0][1][0] >= bounds[1][0][0]:
+        raise ValueError("Check ear labels in RAS. Label 1 must be left of label 2.")
+    return labels, np.array(bounds)
+
+
+def load_mr_ears(folder, mr):
+    """Keep partial external-ear outlines separate from selectable target regions."""
+    labels, _ = read_mr_ears(folder, mr)
+    node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "MR outer ears (partial draft)")
+    try:
+        node.SetSaveWithScene(False)
+        node.SetReferenceImageGeometryParameterFromVolumeNode(mr)
+        node.CreateDefaultDisplayNodes()
+        display = node.GetDisplayNode()
+        display.SetOpacity2DFill(0.18)
+        display.SetOpacity2DOutline(1.0)
+        display.SetOpacity3D(0.55)
+        ids = []
+        for code, name, color in ((1, "Left", (0.48, 1., 0.32)), (2, "Right", (1., 0.42, 0.82))):
+            sid = node.GetSegmentation().AddEmptySegment("", name + " outer ear · MR draft", color)
+            mask = np.ascontiguousarray(labels.T == code, dtype=np.uint8)
+            slicer.util.updateSegmentBinaryLabelmapFromArray(mask, node, sid, mr)
+            ids.append(sid)
+        node.CreateClosedSurfaceRepresentation()
+        return node, ids
+    except Exception:
+        slicer.mrmlScene.RemoveNode(node)
+        raise
 
 
 def load_draft_segments(folder, mr):

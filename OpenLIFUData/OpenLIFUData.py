@@ -1271,6 +1271,17 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.session_restore = qt.QPushButton("Show MR / CT")
         self.session_restore.clicked.connect(self.restore_review_pair)
         self.session_bar.addWidget(self.session_restore)
+        self.ear_check = qt.QCheckBox("MR ears · partial")
+        self.ear_check.setToolTip("Draft outer ears from the registered MR. Positions may differ on CT. "
+                                  "Visibility does not change the exclusion boxes or target regions.")
+        self.ear_check.toggled.connect(self.show_mr_ears)
+        self.ear_actions = [self.session_bar.addWidget(self.ear_check)]
+        for i, side in enumerate(("Left", "Right")):
+            button = qt.QToolButton()
+            button.setText(side)
+            button.setToolTip(f"Show the {side.lower()} MR ear in the registered slice views")
+            button.clicked.connect(lambda checked=False, index=i: self.center_mr_ear(index))
+            self.ear_actions.append(self.session_bar.addWidget(button))
         self.session_checks = []
         for text, original in zip(("Draft contour", "Expansion"), self.draft_checks):
             toggle = qt.QCheckBox(text)
@@ -1331,6 +1342,10 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
             self.overlay_opacity.setEnabled(True)
             self.overlay_status.setTextFormat(qt.Qt.PlainText)
             self.overlay_status.setText(f"Session MR {session.volume_id} / CT {ct_id}. Use the review toolbar.")
+            ears = (session.attrs.get("phantom") is True and folder is not None
+                    and (folder / "mr_ears.nii.gz").is_file())
+            for action in self.ear_actions:
+                action.setVisible(ears)
             for control in [*self.session_checks, self.session_center]:
                 control.setVisible(folder is not None)
             self.restore_review_pair()
@@ -1340,6 +1355,37 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
             self.reset_overlay_controls()
             slicer.mrmlScene.RemoveNode(ct)
             raise
+
+    @display_errors
+    def show_mr_ears(self, checked):
+        from OpenLIFULib.registered_overlay import load_mr_ears
+
+        if checked:
+            try:
+                if not self.session_pair or not self.draft_folder:
+                    raise ValueError("Open a registered phantom session first.")
+                if not self.ear_node or not self.ear_node.GetScene():
+                    with BusyCursor():
+                        self.ear_node, self.ear_ids = load_mr_ears(self.draft_folder, self.overlay_nodes[0])
+            except Exception:
+                self.ear_check.setChecked(False)
+                raise
+        if self.ear_node and self.ear_node.GetScene():
+            self.ear_node.GetDisplayNode().SetVisibility(checked)
+
+    @display_errors
+    def center_mr_ear(self, index):
+        if self.ear_check.checked and (not self.ear_node or not self.ear_node.GetScene()):
+            self.ear_check.setChecked(False)
+        self.ear_check.setChecked(True)
+        if not self.ear_check.checked:
+            return
+        if (self.ear_node.GetParentTransformNode() or self.overlay_nodes[0].GetParentTransformNode()
+                or not self.ear_node.GetSegmentation().GetSegment(self.ear_ids[index])):
+            raise ValueError("Ear overlay changed. Reopen the registered session.")
+        self.restore_review_pair()
+        center = self.ear_node.GetSegmentCenterRAS(self.ear_ids[index])
+        slicer.modules.markups.logic().JumpSlicesToLocation(*center, True)
 
     @display_errors
     def show_draft_segments(self, checked=False):
@@ -1372,6 +1418,11 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         self.target_shapes.clear()
         self.session_pair = False
         self.session_bar.hide()
+        self.ear_node = None
+        self.ear_ids = ()
+        self.ear_check.setChecked(False)
+        for action in self.ear_actions:
+            action.setVisible(False)
         self.session_center.setEnabled(False)
         self.draft_folder = None
         self.draft_node = None
@@ -1435,6 +1486,8 @@ class OpenLIFUDataWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, Guid
         )
 
     def unload_registered_pair(self, checked=False):
+        if self.ear_node is not None and self.ear_node.GetScene():
+            slicer.mrmlScene.RemoveNode(self.ear_node)
         if self.draft_node is not None and self.draft_node.GetScene():
             slicer.mrmlScene.RemoveNode(self.draft_node)
         # The session owns its MR, only the CT belongs to the viewer.
