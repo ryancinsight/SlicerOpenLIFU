@@ -144,6 +144,11 @@ class OrbitalVoxels(VoxelMask):
         return self.intersections(axes, low, high)
 
 
+class NoPassingPose(ValueError):
+    """No fit. Optional diagnostics are for review only."""
+    review = None
+
+
 class EarScreen:
     """Reject possible overlaps. Neither screen estimates acoustic exposure.
 
@@ -258,7 +263,7 @@ class EarScreen:
             result += (f"\nCT air · housing {counts[1, 0]}, straight paths {counts[1, 1]}."
                        f"\nOrbits · housing or cover {counts[2, 0]}, straight paths {counts[2, 1]}.")
         if not eligible:
-            raise ValueError(result + " No sampled pose passes all checks.")
+            raise NoPassingPose(result + " No sampled pose passes all checks.")
         return eligible, result
 
     def describe(self, pose):
