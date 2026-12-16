@@ -11,7 +11,7 @@ from OpenLIFULib.lazyimport import openlifu_lz
 from OpenLIFULib.overlay_preview import is_phantom
 from OpenLIFULib.phantom_placement import append_fit, propose
 from OpenLIFULib.steering_display import SteeringDisplay
-from OpenLIFULib.steering_geometry import Envelope, array_points, pose_difference, rigid_pose
+from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, pose_difference, rigid_pose
 from OpenLIFULib.targets import get_target_candidates
 from OpenLIFULib.transducer_tracking_results import (
     TransducerTrackingTransformType, get_transducer_tracking_result_nodes_in_scene,
@@ -59,6 +59,16 @@ def summary(limits, xyz, foci):
         text += f"   ·   {complete.sum()}/{len(xyz)} full patterns"
     text += f"\n{len(xyz) - count} outside   ·   Worst centre margin {margins.min():+.2f} mm"
     return text, inside
+
+
+def bounds_text(bounds, count):
+    """Use the same outward rounding as the preview controls."""
+    limits = bounds.preview_limits()
+    if limits is None:
+        reason = "behind the array" if bounds.near < 0 else "beyond the 500 mm controls"
+        return f"All {count:,} foci cannot fit the preview. Some lie {reason}."
+    return (f"All {count:,} foci need R {limits.radius:.1f} mm   ·   "
+            f"Z {limits.near:.1f}–{limits.far:.1f} mm")
 
 
 class CoveragePanel:
@@ -117,8 +127,16 @@ class PhantomCoverage:
         )
         self.proposal = None
         self.message = ""
+        self.required = {}
         self.active = False
         self.display = SteeringDisplay(self.panels, self.schedule)
+        for panel in self.panels:
+            panel.preview_limits = qt.QPushButton()
+            panel.preview_limits.setToolTip("Use the smallest cylinder at this pose that contains every focus "
+                                           "position. Rounded outward to 0.1 mm. No allowance for uncertainty "
+                                           "or spot size. Reset restores the proxy.")
+            panel.preview_limits.clicked.connect(self.preview_required)
+            panel.view.layout().addWidget(panel.preview_limits)
         panel = self.panels[0]
         actions = qt.QHBoxLayout()
         panel.layout.insertLayout(2, actions)
@@ -151,6 +169,21 @@ class PhantomCoverage:
                                "Geometry only. No change to protocol or approvals.")
         self.schedule()
 
+    def preview_required(self, *args):
+        # Re-read the current target list and pose even during the debounce interval.
+        key = self.display.key
+        self.refresh()
+        limits = self.required.get(key)
+        if key != self.display.key or limits is None:
+            return
+        panel = self.panels[0]
+        for spin, value in zip(panel.spins, (limits.radius, limits.near, limits.far)):
+            previous = spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(previous)
+        self.edit(panel)
+        self.refresh()
+
     def limits(self):
         return Envelope(*(s.value for s in self.panels[0].spins))
 
@@ -173,6 +206,7 @@ class PhantomCoverage:
         self.stop_observing()
         self.display.clear()
         self.cache.clear()
+        self.required.clear()
         self.proposal = None
         self.message = ""
         self.volume = None
@@ -312,8 +346,13 @@ class PhantomCoverage:
                 continue
             label, pose = poses[key]
             xyz = array_points(points, pose)
-            text, inside[key] = summary(limits, xyz, self.pattern(session, key, xyz))
+            foci = self.pattern(session, key, xyz)
+            text, inside[key] = summary(limits, xyz, foci)
             lines.append(f"{key}  ·  {label}\n{text}")
+            if foci is not None:
+                bounds = PatternBounds.from_foci(foci)
+                self.required[key] = bounds.preview_limits()
+                lines.append(bounds_text(bounds, len(points) * foci.shape[1]))
         if "Proposal" in inside:
             if not inside["Proposal"].any():
                 lines.append("No centres inside at this placement.")
@@ -333,6 +372,7 @@ class PhantomCoverage:
 
     def refresh(self):
         self.stop_observing()
+        self.required.clear()
         session = get_openlifu_data_parameter_node().loaded_session
         if slicer.mrmlScene.IsClosing() or not is_phantom(session) or not session.volume_node:
             self.clear()
@@ -362,4 +402,7 @@ class PhantomCoverage:
             text += "\n" + self.message
         for panel in self.panels:
             panel.status.setText(text)
+            key = self.display.key
+            panel.preview_limits.setVisible(self.required.get(key) is not None)
+            panel.preview_limits.setText(f"Preview required limits for {key}")
             panel.box.show()

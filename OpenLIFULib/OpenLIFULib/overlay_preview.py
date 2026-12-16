@@ -201,7 +201,7 @@ class OverlayPreview:
         self.show_all.toggled.connect(self.update_visibility)
         spacing.addWidget(self.show_all)
         spacing.addStretch(1)
-        note = qt.QLabel("Phantom estimate only. The 2×155 kHz field is unverified.")
+        note = qt.QLabel("Ellipsoids and spacing use one estimated focus per target. Wheel spokes are excluded. The 2×155 kHz field is unverified.")
         note.setWordWrap(True)
         controls.addWidget(note)
 
