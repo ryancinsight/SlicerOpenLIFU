@@ -223,7 +223,7 @@ class PhantomCoverageTest(unittest.TestCase):
             ears.segment_button.click()
         self.assertNotIn(KEY, attrs)
         self.assertEqual(attrs[SHAPES], "CT+MR:test")
-        with patch.object(slicer.util, "getModuleWidget", return_value=viewer):
+        with patch("OpenLIFULib.ear_screen._ct_ear_review", return_value=viewer.ct_ears):
             ears.refresh(self.session, True)
             self.assertIsNone(old.GetScene())
             self.assertFalse(ears.model.GetSelectable())
@@ -252,10 +252,13 @@ class PhantomCoverageTest(unittest.TestCase):
         self.assertTrue(blocked)
         self.assertIn(self.target.GetName(), text)
         self.assertIn("#2", blocked_centres(air, np.array([[0, 0, 0], [1, 1, 2]]), [], ("air",))[0])
-        viewer = Obj(ct_ears=Obj(build_regions=lambda session: (air, orbits)))
+        review = Obj(build_regions=lambda session: (air, orbits))
         ears = self.controller.ears
-        with patch.object(slicer.util, "getModuleWidget", return_value=viewer):
+        # Real scene observers need the original module lookup during model updates.
+        lookup = slicer.util.getModuleWidget
+        with patch("OpenLIFULib.ear_screen._ct_ear_review", return_value=review):
             ears.refresh(self.session, True)
+            self.assertIs(slicer.util.getModuleWidget, lookup)
             self.assertTrue(ears.air.model.GetScene() and ears.orbits.model.GetScene())
             ears.air.buttons[1].setChecked(False)
             ears.refresh(self.session, True)
@@ -263,7 +266,7 @@ class PhantomCoverageTest(unittest.TestCase):
             self.assertFalse(ears.air.buttons[0].checked)
             self.assertTrue(ears.orbits.model.GetScene())
             self.assertEqual(registered_regions(self.session), (air, orbits))
-            viewer.ct_ears.build_regions = lambda session: (None, None)
+            review.build_regions = lambda session: (None, None)
             with self.assertRaisesRegex(ValueError, "Missing CT"):
                 ears.refresh(self.session, True)
             self.assertIsNone(ears.orbits.model)
@@ -321,7 +324,7 @@ class PhantomCoverageTest(unittest.TestCase):
         labels[0, 0, 0], labels[-1, -1, -1] = 1, 2
         c = self.controller
         c.set_active(True, localization=True)
-        with patch.object(slicer.util, "getModuleWidget", return_value=viewer), patch.object(
+        with patch("OpenLIFULib.ear_screen._ct_ear_review", return_value=viewer.ct_ears), patch.object(
                 c, "report", return_value="ready"), patch("OpenLIFULib.ear_landmarks.find_ear_candidates"), patch(
                 "OpenLIFULib.orbit_regions.segment_orbits", return_value=(labels, [0, 1, 0])), patch(
                 "OpenLIFULib.ct_air.segment_air", return_value=np.minimum(labels, 1)):
