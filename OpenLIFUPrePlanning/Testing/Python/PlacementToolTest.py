@@ -14,6 +14,7 @@ from OpenLIFULib.placement_region import Fill, PlacementRegion
 class PlacementToolTest(unittest.TestCase):
     def setUp(self):
         t = self.tool = module.PlacementTool.__new__(module.PlacementTool)
+        t.planning = MagicMock()
         t.save = MagicMock(enabled=False)
         t.save.setEnabled.side_effect = lambda value: setattr(t.save, "enabled", value)
         t.status, t.readout, t.open = MagicMock(), MagicMock(), MagicMock()
@@ -97,6 +98,39 @@ class PlacementToolTest(unittest.TestCase):
         self.assertGreater(second[1], first[1])
         self.assertIn("100.0%", t.readout.setText.call_args.args[0])
         self.assertEqual(t.limits().metadata()["pressure_MPa"], .4)
+
+    def test_failed_start_restores_fit_panel(self):
+        t = self.tool
+        t.coverage, t.viewer, t.overlay, t.box = (MagicMock() for _ in range(4))
+        t.viewer.session_checks = []
+        t.volume, t.layout_manager, t.drag, t.hidden, t.models = None, None, None, [], {}
+        t.start, t.shortcut = MagicMock(), MagicMock()
+        t.coverage.water = False
+        t.geometry, t.pressure, t.help_text = MagicMock(), MagicMock(), MagicMock()
+        t.available = lambda: True
+        panel = t.planning.ui.virtualfitCollapsible
+        panel.enabled, panel.collapsed = True, False
+        with patch.object(module, "slicer") as app, patch.object(module, "get_cur_db"), \
+                patch.object(module, "BusyCursor", nullcontext), patch.object(
+                    t, "load_region", side_effect=ValueError("Invalid mask")):
+            app.mrmlScene.IsClosing.return_value = False
+            app.app.layoutManager.return_value.threeDViewCount = 1
+            t.coverage.action_session.return_value.session.session.attrs = {}
+            t.begin()
+            self.assertIn("Invalid mask", app.util.errorDisplay.call_args.args[0])
+        self.assertIsNone(t.volume)
+        self.assertFalse(panel.collapsed)
+        panel.setEnabled.assert_called_with(True)
+        t.planning.updateWorkflowControls.assert_called_once()
+
+    def test_placement_guidance_keeps_original_and_saved_fit_separate(self):
+        t = self.tool
+        t.volume, t.saved = object(), None
+        self.assertIn("Save placement", t.workflow_hint())
+        t.saved = Obj(id="new")
+        self.assertIn("Open the last saved fit", t.workflow_hint())
+        t.volume = None
+        self.assertIsNone(t.workflow_hint())
 
     def test_changed_source_or_mask_blocks_writes(self):
         t = self.tool
