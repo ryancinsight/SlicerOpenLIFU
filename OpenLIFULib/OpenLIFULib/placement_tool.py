@@ -488,25 +488,36 @@ class PlacementTool:
                 self.drag.enabled = self.move.checked
 
     def advance(self):
-        if self.job is None:
+        running = self.job
+        if running is None:
             return
         try:
             try:
-                message = next(self.job)
+                message = next(running)
             except StopIteration as done:
                 result = done.value
             else:
                 self.status.setText(message)
                 self.step.start(1)
                 return
-            self.end_search()
+            # Slicer may dispatch pending UI events during mask extraction.
+            # Keep the search active through that read and respect cancellation.
+            self.status.setText("Verifying the current overlay and exclusions…")
             self.checked_source()
+            if self.job is not running:
+                return
             if self.inputs != self.search_settings():
                 raise ValueError("Placement inputs changed. Search again.")
+        except Exception as exc:
+            if self.job is running:
+                self.end_search()
+                self.status.setText(f"Search stopped. {exc}")
+            return
+        self.end_search()
+        try:
             self.show_result(result)
         except Exception as exc:
-            self.end_search()
-            self.status.setText(f"Search stopped. {exc}")
+            self.failed(f"Could not display the placement. {exc}")
 
     def show_result(self, result):
         # Display roll relative to the superior tangent. Keep the sub-degree
