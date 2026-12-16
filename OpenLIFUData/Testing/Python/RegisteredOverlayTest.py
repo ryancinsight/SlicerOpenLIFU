@@ -33,7 +33,8 @@ class RegisteredOverlayTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preflight([paths[0], paths[0]])
             records = [{"data_abspath": path} for path in paths]
-            nodes = load_pair(records, lambda *_: None)
+            with patch.object(slicer.util, "loadVolume", side_effect=AssertionError("GUI load")):
+                nodes = load_pair(records, lambda *_: None)
             try:
                 for node in nodes:
                     np.testing.assert_array_equal(slicer.util.arrayFromVolume(node), values.T)
@@ -41,16 +42,45 @@ class RegisteredOverlayTest(unittest.TestCase):
                 for node in nodes:
                     slicer.mrmlScene.RemoveNode(node)
             before = slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLScalarVolumeNode")
-            read = slicer.util.loadVolume
+            from OpenLIFULib.registered_overlay import read_registered_volume as read
 
             def fail_second(path, **kwargs):
-                if path == str(paths[1]):
+                if Path(path) == paths[1]:
                     raise RuntimeError("read failed")
                 return read(path, **kwargs)
 
-            with patch.object(slicer.util, "loadVolume", fail_second), self.assertRaises(RuntimeError):
+            with patch("OpenLIFULib.registered_overlay.read_registered_volume", fail_second), self.assertRaises(RuntimeError):
                 load_pair(records, lambda *_: None)
             self.assertEqual(before, slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLScalarVolumeNode"))
+
+    def test_registered_active_volume_and_grid(self):
+        from OpenLIFULib.registered_overlay import read_registered_volume, node_grid
+        logic = slicer.app.applicationLogic()
+        previous = logic.GetSelectionNode().GetActiveVolumeID()
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.registered.nii.gz"
+            with self.assertRaises(ValueError):
+                read_registered_volume(path)
+            data = np.arange(-60, 60, dtype=np.int16).reshape(4, 5, 6)
+            affine = np.array([[0, -.6, 0, 5], [-.8, 0, 0, -4], [0, 0, 1.5, 12], [0, 0, 0, 1]])
+            nib.save(nib.Nifti1Image(data, affine), path)
+            node = read_registered_volume(path, show=True)
+            try:
+                self.assertEqual(logic.GetSelectionNode().GetActiveVolumeID(), node.GetID())
+                # Slicer converts this left-handed file to a right-handed grid
+                # by reversing K. Compare every sample at its original RAS point.
+                grid = node_grid(node)[1]
+                ijk = np.indices(data.shape).reshape(3, -1)
+                source = np.linalg.solve(affine, grid @ np.vstack((ijk, np.ones(ijk.shape[1]))))[:3]
+                indices = np.rint(source).astype(int)
+                np.testing.assert_allclose(source, indices, atol=1e-5)
+                self.assertTrue(((indices >= 0) & (indices < np.array(data.shape)[:, None])).all())
+                self.assertEqual(len(np.unique(indices.T, axis=0)), data.size)
+                np.testing.assert_array_equal(slicer.util.arrayFromVolume(node).T.ravel(), data[tuple(indices)])
+            finally:
+                logic.GetSelectionNode().SetActiveVolumeID(previous)
+                logic.PropagateVolumeSelection()
+                slicer.mrmlScene.RemoveNode(node)
 
     def test_ct_landmarks_are_temporary_and_phantom_only(self):
         from types import SimpleNamespace as Obj
@@ -79,6 +109,7 @@ class RegisteredOverlayTest(unittest.TestCase):
         targets = get_target_candidates()
         with patch("OpenLIFULib.ear_landmarks.find_ear_candidates", return_value=(left, right)) as find, \
                 patch.object(slicer.util, "errorDisplay") as error:
+            review.dialog.setAttribute(qt.Qt.WA_DontShowOnScreen, True)
             review.button.click()
             error.assert_not_called()
             find.assert_called_once()

@@ -46,6 +46,32 @@ def node_grid(node):
     return image.GetDimensions(), slicer.util.arrayFromVTKMatrix(matrix)
 
 
+def read_registered_volume(path, *, show=False):
+    """Load the selected NIfTI through Slicer's volume logic without a per-file window."""
+    path = Path(path)
+    if not path.name.lower().endswith((".nii", ".nii.gz")) or not path.is_file():
+        raise ValueError("Expected a registered NIfTI volume on disk.")
+    node = None
+    slicer.app.pauseRender()
+    try:
+        # Match the standard VolumeFile reader's default orientation, scaling
+        # and file options. Only the GUI file-progress dialog is bypassed.
+        node = slicer.modules.volumes.logic().AddArchetypeVolume(str(path), path.name.split(".")[0], 0, None)
+        if node is None or not node.IsA("vtkMRMLScalarVolumeNode") or node.GetImageData() is None:
+            raise RuntimeError(f"Failed to read registered scalar volume {path.name}.")
+        if show:
+            logic = slicer.app.applicationLogic()
+            logic.GetSelectionNode().SetActiveVolumeID(node.GetID())
+            logic.PropagateVolumeSelection()
+        return node
+    except Exception:
+        if node is not None and node.GetScene():
+            slicer.mrmlScene.RemoveNode(node)
+        raise
+    finally:
+        slicer.app.resumeRender()
+
+
 def load_pair(records, assign_metadata):
     """Read just the selected pair, with no voxel processing or resampling."""
     paths = [Path(record["data_abspath"]) for record in records]
@@ -53,7 +79,7 @@ def load_pair(records, assign_metadata):
     nodes = []
     try:
         for path, record in zip(paths, records):
-            node = slicer.util.loadVolume(str(path), properties={"show": False})
+            node = read_registered_volume(path)
             nodes.append(node)
             assign_metadata(node, record)
         mr, ct = nodes

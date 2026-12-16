@@ -12,6 +12,18 @@ from OpenLIFULib.phantom_placement import candidate_bounds, pattern_points, rank
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points
 
 
+class OffscreenEditor:
+    """Run real modal editor tests without flashing dialogs on the desktop."""
+    def __getattr__(self, name):
+        return getattr(qt, name)
+
+    @staticmethod
+    def QDialog(parent):
+        dialog = qt.QDialog(parent)
+        dialog.setAttribute(qt.Qt.WA_DontShowOnScreen, True)
+        return dialog
+
+
 class PhantomCoverageTest(unittest.TestCase):
     def setUp(self):
         def add(kind):
@@ -116,6 +128,7 @@ class PhantomCoverageTest(unittest.TestCase):
         self.display()
         self.assertIsNone(c.display.envelope)
 
+    @patch("OpenLIFULib.ear_review.qt", OffscreenEditor())
     def test_ear_editor_accepts_only_increasing_coordinates(self):
         from OpenLIFULib.ear_review import edit_bounds
         values = np.array([[[-10, -2, -5], [-5, 1, 7]], [[4, -2, -5], [10, 2, 5]]])
@@ -139,6 +152,7 @@ class PhantomCoverageTest(unittest.TestCase):
         self.assertEqual(clicks, [True])
         np.testing.assert_array_equal(result, values)
 
+    @patch("OpenLIFULib.ear_review.qt", OffscreenEditor())
     def test_mr_button_expands_only_and_requires_accept(self):
         from OpenLIFULib.ear_review import edit_bounds
 
