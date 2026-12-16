@@ -37,6 +37,7 @@ from OpenLIFULib import (
     openlifu_lz,
 )
 from OpenLIFULib.events import SlicerOpenLIFUEvents
+from OpenLIFULib.placement_session import placement_fit_updates
 from OpenLIFULib.guided_mode_util import GuidedWorkflowMixin
 from OpenLIFULib.transducer_tracking_results import (
     add_transducer_tracking_results_from_openlifu_session_format,
@@ -2009,7 +2010,8 @@ class OpenLIFUDataLogic(ScriptedLoadableModuleLogic):
                 and loaded_session.last_generated_solution_id == self.getParameterNode().loaded_solution.solution.solution.id
             ):
                 self.clear_solution(clean_up_scene=True)
-            clear_virtual_fit_results(session_id = loaded_session.get_session_id(), target_id=None)
+            with placement_fit_updates(loaded_session.session.session):
+                clear_virtual_fit_results(session_id = loaded_session.get_session_id(), target_id=None)
             for photocollection_id in loaded_session.get_affiliated_photocollection_ids():
                 if photocollection_id in self.getParameterNode().session_photocollections:
                     self.remove_photocollection(photocollection_id)
@@ -2316,12 +2318,13 @@ class OpenLIFUDataLogic(ScriptedLoadableModuleLogic):
 
         # === Load virtual fit results ===
 
-        newly_added_vf_result_nodes = add_virtual_fit_results_from_openlifu_session_format(
-            vf_results_openlifu = session_openlifu.virtual_fit_results,
-            session_id = session_openlifu.id,
-            transducer = newly_loaded_transducer.transducer.transducer,
-            replace=True, # If there happen to already be some virtual fit result nodes that clash, loading a session will silently overwrite them.
-        )
+        with placement_fit_updates(session_openlifu):
+            newly_added_vf_result_nodes = add_virtual_fit_results_from_openlifu_session_format(
+                vf_results_openlifu=session_openlifu.virtual_fit_results,
+                session_id=session_openlifu.id,
+                transducer=newly_loaded_transducer.transducer.transducer,
+                replace=True,
+            )
 
         for vf_node in newly_added_vf_result_nodes:
             preplanning_widget : OpenLIFUPrePlanningWidget = slicer.modules.OpenLIFUPrePlanningWidget
