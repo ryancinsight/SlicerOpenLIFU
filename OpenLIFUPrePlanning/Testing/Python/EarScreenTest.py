@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from OpenLIFULib.ear_screen import KEY, EarScreen, ear_boxes
+from OpenLIFULib.ear_screen import KEY, EarScreen, EarVoxels, ear_boxes
 
 
 class EarScreenTest(unittest.TestCase):
@@ -54,3 +54,54 @@ class EarScreenTest(unittest.TestCase):
             ear_boxes(self.session)
         del self.attrs[KEY]
         self.assertIsNone(ear_boxes(self.session))
+
+    def test_voxel_holes_and_wheel_expansion(self):
+        labels = np.zeros((31, 1, 51), dtype=np.uint8)
+        affine = np.eye(4)
+        affine[:3, 3] = [-15, 0, -5]
+        labels[[0, -1], 0, 2] = 1  # bounding box straddles housing, labels do not
+        labels[26:, 0, 45] = 2
+        shapes = EarVoxels(labels, affine)
+        source = self.screen(((0, 0, 40), (10, 0, 40)))
+        def check(radius):
+            return EarScreen(shapes, [[-4, -4, -5], [4, 4, 0]], source.aperture,
+                             source.points, radius).conflicts(np.eye(4))
+        self.assertFalse(check(0).any())
+        self.assertEqual(check(.5).tolist(), [[False, False], [False, True]])
+        self.assertEqual(shapes.counts(np.array([[0, 0, -3], [15, 0, -3], [10.5, 0, 40],
+                                                [-15, 0, -3], [100, 0, 0]])).tolist(), [2, 1])
+
+    def test_voxel_runs_match_individual_cells_in_oblique_grid(self):
+        labels = np.zeros((29, 7, 11), dtype=np.uint8)
+        labels[1:19, 2, 5:7] = 1
+        labels[19:, 4, :] = 2
+        labels[20:23, 4, 5] = 0
+        affine = np.array([[-.6, -.4, 0, 8], [-.8, .3, 0, 5],
+                           [0, 0, 2, -10], [0, 0, 0, 1]])
+        shapes = EarVoxels(labels, affine)
+        rng = np.random.default_rng(37)
+        for _ in range(50):
+            axes = rng.normal(size=(13, 3))
+            axes /= np.linalg.norm(axes, axis=1, keepdims=True)
+            centre = rng.uniform(-10, 10, 3) @ axes.T
+            half = rng.uniform(2, 8)
+            support = np.abs(axes @ affine[:3, :3]).sum(axis=1) * .5 + 1e-6
+            expected = []
+            for code in (1, 2):
+                xyz = np.argwhere(labels == code) @ affine[:3, :3].T + affine[:3, 3]
+                expected.append((np.abs(xyz @ axes.T - centre) <= half + support).all(axis=1).any())
+            np.testing.assert_array_equal(shapes.intersections(axes, centre - half, centre + half), expected)
+
+    def test_invalid_or_missing_voxels_and_key_change(self):
+        labels = np.array([[[1, 0]]], dtype=np.uint8)
+        with self.assertRaises(ValueError):
+            EarVoxels(labels, np.eye(4))
+        labels[0, 0, 1] = 2
+        with self.assertRaises(ValueError):
+            EarVoxels(labels, np.zeros((4, 4)))
+        before = EarVoxels(labels, np.eye(4))
+        labels[:] = 3 - labels
+        self.assertNotEqual(before.key, EarVoxels(labels, np.eye(4)).key)
+        labels[0, 0, 0] = 3
+        with self.assertRaises(ValueError):
+            EarVoxels(labels, np.eye(4))
