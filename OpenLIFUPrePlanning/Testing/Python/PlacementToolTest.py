@@ -16,6 +16,7 @@ class PlacementToolTest(unittest.TestCase):
         t = self.tool = module.PlacementTool.__new__(module.PlacementTool)
         t.planning = MagicMock()
         t.job = None
+        t.manual, t.clear_button = {}, MagicMock()
         t.direct, t.auto, t.step, t.controls, t.move = (MagicMock() for _ in range(5))
         t.save = MagicMock(enabled=False)
         t.save.setEnabled.side_effect = lambda value: setattr(t.save, "enabled", value)
@@ -44,6 +45,85 @@ class PlacementToolTest(unittest.TestCase):
         t.region = PlacementRegion(self.mask, self.grid)
         t.choice = Obj(currentIndex=1)
         t.region_index = 1
+
+    def reset_fixture(self):
+        t = self.tool
+        t.volume = None
+        t.available = lambda: True
+        t.viewer, t.overlay, t.coverage = MagicMock(), MagicMock(), MagicMock()
+        t.start, t.shortcut = MagicMock(), MagicMock()
+        t.viewer.logic.subject.id = "phantom"
+        scene = MagicMock()
+        app = MagicMock(mrmlScene=scene)
+        node, fit = MagicMock(), MagicMock()
+        node.GetScene.return_value = scene
+        node.GetName.return_value = "target"
+        fit.GetAttribute.side_effect = {"VF:targetID": "target", "VF:approvalStatus": "0"}.get
+        session = t.coverage.action_session.return_value
+        session.target_nodes = [node]
+        session.get_session_id.return_value = "one"
+        source = session.session.session
+        source.subject_id = "phantom"
+        source.attrs = {module.SIZES: {"target": [1]*3}, module.PLACEMENT: {"region": "Expansion",
+                        "overlap_percent": 60, "covered_in_range_voxels": 93}}
+        for name, value in {
+                "slicer": app, "get_cur_db": MagicMock(), "_check_access": MagicMock(),
+                "get_target_candidates": MagicMock(return_value=[node]),
+                "get_virtual_fit_result_nodes": MagicMock(return_value=[fit]),
+                "get_transducer_tracking_result_nodes_in_scene": MagicMock(return_value=[]),
+                "BusyCursor": nullcontext, "batch_target_updates": nullcontext}.items():
+            mock = patch.object(module, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        return app, session, node, fit
+
+    def test_bulk_removal_requires_confirmation_and_stable_inputs(self):
+        app, session, node, fit = self.reset_fixture()
+        app.util.confirmYesNoDisplay.return_value = False
+        self.tool.clear_all()
+        app.util.confirmYesNoDisplay.assert_called_once()
+        app.mrmlScene.RemoveNode.assert_not_called()
+        node.GetMTime.side_effect = [1, 2]
+        app.util.confirmYesNoDisplay.return_value = True
+        self.tool.clear_all()
+        app.mrmlScene.RemoveNode.assert_not_called()
+        self.assertIn("changed", app.util.errorDisplay.call_args.args[0])
+        self.assertEqual(session.target_nodes, [node])
+
+    def test_bulk_removal_preserves_foreign_marks_approvals_and_localization(self):
+        app, session, node, fit = self.reset_fixture()
+        module.get_target_candidates.return_value = [node, MagicMock()]
+        self.tool.clear_all()
+        module.get_target_candidates.return_value = [node]
+        module.get_transducer_tracking_result_nodes_in_scene.return_value = [MagicMock()]
+        self.tool.clear_all()
+        module.get_transducer_tracking_result_nodes_in_scene.return_value = []
+        fit.GetAttribute.side_effect = {"VF:targetID": "target", "VF:approvalStatus": "1"}.get
+        self.tool.clear_all()
+        app.util.confirmYesNoDisplay.assert_not_called()
+        app.mrmlScene.RemoveNode.assert_not_called()
+        self.assertEqual(app.util.errorDisplay.call_count, 3)
+
+    def test_bulk_removal_clears_session_targets_and_fits_only_in_scene(self):
+        app, session, node, fit = self.reset_fixture()
+        app.util.confirmYesNoDisplay.return_value = True
+        manual = MagicMock()
+        manual.GetName.return_value = "manual"
+        manual.GetNumberOfControlPoints.return_value = 1
+        manual.GetScene.return_value = app.mrmlScene
+        self.tool.manual[manual] = (session.volume_node, "one")
+        module.get_target_candidates.return_value = [node, manual]
+        self.tool.clear_all()
+        app.util.errorDisplay.assert_not_called()
+        removed = [c.args[0] for c in app.mrmlScene.RemoveNode.call_args_list]
+        self.assertEqual(removed, [fit, node, manual])
+        self.assertEqual(session.target_nodes, [])
+        source = session.session.session
+        self.assertEqual(source.virtual_fit_results, {})
+        self.assertEqual(source.attrs[module.PLACEMENT], {"region": "Expansion", "overlap_percent": 60})
+        self.assertNotIn(module.SIZES, source.attrs)
+        self.tool.viewer.target_shapes.clear.assert_called_once()
+        module.get_cur_db.return_value.write_session.assert_not_called()
 
     def test_drag_invalidation_housing_and_recovery(self):
         t = self.tool
