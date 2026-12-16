@@ -46,10 +46,12 @@ def save_placement(db, source, pose, fill, region, diameters, overlap, limits):
     attrs[SIZES] = {t.id: widths.tolist() for t in targets}
     attrs[PLACEMENT] = {
         "source_session": source.id, "region": label, "diameters_ras_mm": widths.tolist(),
-        "overlap_percent": float(overlap), "radius_mm": limits.radius, "near_mm": limits.near,
-        "far_mm": limits.far, "region_voxels": fill.total, "in_range_voxels": fill.inside,
+        "overlap_percent": float(overlap), "region_voxels": fill.total, "in_range_voxels": fill.inside,
         "covered_in_range_voxels": fill.covered, "rejected_centres": fill.rejected,
-        "basis": "Phantom geometry only. Unverified steering and spot estimates.",
+        **(limits.metadata() if hasattr(limits, "metadata") else {
+            "radius_mm": limits.radius, "near_mm": limits.near, "far_mm": limits.far,
+            "basis": "Phantom geometry only. Unverified steering and spot estimates.",
+        }),
     }
     draft = Session(
         id=f"placement_{token}", name=f"Phantom · {label} · {len(targets)} targets · {token[:6]}",
