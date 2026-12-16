@@ -17,6 +17,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/overlay_sampling.py
   OpenLIFULib/steering_geometry.py
   OpenLIFULib/water_response.py
+  OpenLIFULib/pressure_envelope.py
   OpenLIFULib/steering_display.py
   OpenLIFULib/phantom_coverage.py
   OpenLIFULib/phantom_placement.py

@@ -117,6 +117,13 @@ def candidate_bounds(pattern, xyz, units):
 
 def best_wheel_pose(points, poses, limits, wheel):
     """Maximize complete Wheels, then centres and worst centre margin in fit order."""
+    if hasattr(limits, "wheel_min"):
+        def score(index):
+            xyz = array_points(points, poses[index])
+            full = limits.wheel_min(xyz, wheel.spoke_radius) >= limits.threshold
+            centres = limits.margins(xyz)
+            return full.sum(), (centres >= 0).sum(), centres.min(), -index
+        return poses[max(range(len(poses)), key=score)]
     # A spoke can change the signed margin by at most its length. Outside this
     # boundary band we already know whether all the foci fit.
     band = wheel.spoke_radius + 2e-8
@@ -325,7 +332,13 @@ def append_fit(planning, session, proposal, nodes, limits):
         raise ValueError("Possible housing or path overlap with a no-pass region.")
     if any(n.GetParentTransformNode() for n in nodes):
         raise ValueError("Native virtual fitting requires untransformed targets.")
-    inside = limits.margins(array_points(points, proposal.pose)) >= 0
+    xyz = array_points(points, proposal.pose)
+    if hasattr(limits, "wheel_min"):
+        if screen is None or limits != proposal.limits:
+            raise ValueError("The water response changed. Search again.")
+        inside = limits.wheel_min(xyz, screen.radius) >= limits.threshold
+    else:
+        inside = limits.margins(xyz) >= 0
     if not inside.any():
         raise ValueError("No target centres are inside this envelope.")
     distance = np.linalg.norm(points - np.median(points, axis=0), axis=1)

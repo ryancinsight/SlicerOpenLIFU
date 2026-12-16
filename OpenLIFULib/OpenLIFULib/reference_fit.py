@@ -32,6 +32,10 @@ def _limits(options):
 
 
 def _margins(xyz, limits, native, radius):
+    if hasattr(limits, "wheel_min"):
+        if not np.array_equal(native, limits.native):
+            raise ValueError("Protocol steering bounds changed.")
+        return limits.wheel_min(xyz, radius) - limits.threshold
     # Enclose every spoke direction, including off-axis tilt. Both limits
     # must contain the entire sphere. Keep the native strict inequality.
     protocol = np.minimum(xyz-native[:, 0], native[:, 1]-xyz).min(axis=-1)
