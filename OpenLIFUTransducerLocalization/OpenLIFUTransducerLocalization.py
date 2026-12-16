@@ -2140,9 +2140,15 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
         # Make sure parameter node exists and observed
         self.initializeParameterNode()
         self.updateWorkflowControls()
+        planning = getattr(slicer.modules, "OpenLIFUPrePlanningWidget", None)
+        if hasattr(planning, "coverage"):
+            planning.coverage.set_active(True)
 
     def exit(self) -> None:
         """Called each time the user opens a different module."""
+        planning = getattr(slicer.modules, "OpenLIFUPrePlanningWidget", None)
+        if hasattr(planning, "coverage"):
+            planning.coverage.set_active(False)
         # Do not react to parameter node changes (GUI will be updated when the user enters into the module)
         if self._parameterNode:
             self._parameterNode.disconnectGui(self._parameterNodeGuiTag)
@@ -2190,7 +2196,7 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
     def onNodeRemoved(self, caller, event, node : slicer.vtkMRMLNode) -> None:
         """ Update volume and photoscan combo boxes when nodes are removed from the scene"""
 
-        if node.GetAttribute("cloned"):
+        if node.GetAttribute("cloned") or node.GetAttribute("OpenLIFU.SteeringPreview"):
             return
 
         if node.IsA('vtkMRMLMarkupsFiducialNode'):
@@ -2207,7 +2213,7 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
     def onNodeAdded(self, caller, event, node : slicer.vtkMRMLNode) -> None:
         """ Update volume and photoscan combo boxes when nodes are added to the scene"""
 
-        if node.GetAttribute("cloned"):
+        if node.GetAttribute("cloned") or node.GetAttribute("OpenLIFU.SteeringPreview"):
             return
 
         if node.IsA('vtkMRMLMarkupsFiducialNode'):
@@ -2745,6 +2751,8 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
             selected_transducer.set_visibility(True)
             self.updateWorkflowControls()
 
+            planning = slicer.modules.OpenLIFUPrePlanningWidget
+            planning.coverage.display.key = "Localized"
             self.updateDistanceFromVFLabel()
             self.checkCanDisplayVirtualFitResult()
             self.updateApprovalStatusLabel()

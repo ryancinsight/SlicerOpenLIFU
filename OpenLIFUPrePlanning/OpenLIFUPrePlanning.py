@@ -255,7 +255,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
     def enter(self) -> None:
         """Called each time the user opens this module."""
         self.overlay_preview.refresh()
-        self.coverage.schedule()
+        self.coverage.set_active(True)
         # Make sure parameter node exists and observed
         self.initializeParameterNode()
         self.updateWorkflowControls()
@@ -264,6 +264,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         """Called each time the user opens a different module."""
         self.overlay_preview.clear()
         self.coverage.discard()
+        self.coverage.set_active(False)
         # Do not react to parameter node changes (GUI will be updated when the user enters into the module)
         if self._parameterNode:
             self._parameterNode.disconnectGui(self._parameterNodeGuiTag)
@@ -307,7 +308,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
     @vtk.calldata_type(vtk.VTK_OBJECT)
     def onNodeAdded(self, caller, event, node : slicer.vtkMRMLNode) -> None:
         
-        if node.GetAttribute("cloned"):
+        if node.GetAttribute("cloned") or node.GetAttribute("OpenLIFU.SteeringPreview"):
             return
 
         if node.IsA('vtkMRMLMarkupsFiducialNode'):
@@ -321,7 +322,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         if hasattr(self, "overlay_preview"):
             self.overlay_preview.node_removed(node)
 
-        if node.GetAttribute("cloned"):
+        if node.GetAttribute("cloned") or node.GetAttribute("OpenLIFU.SteeringPreview"):
             return
         if node.IsA('vtkMRMLMarkupsFiducialNode'):
             self.unwatch_fiducial_node(node)
