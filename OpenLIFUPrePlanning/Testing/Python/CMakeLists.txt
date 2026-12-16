@@ -1,6 +1,7 @@
 slicer_add_python_unittest(SCRIPT OverlaySamplingTest.py)
 slicer_add_python_unittest(SCRIPT OverlayPreviewTest.py)
 slicer_add_python_unittest(SCRIPT SteeringGeometryTest.py)
+slicer_add_python_unittest(SCRIPT WaterResponseTest.py)
 slicer_add_python_unittest(SCRIPT PhantomCoverageTest.py)
 slicer_add_python_unittest(SCRIPT EarScreenTest.py)
 slicer_add_python_unittest(SCRIPT HousingGeometryTest.py)
