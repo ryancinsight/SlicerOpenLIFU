@@ -1,10 +1,49 @@
 """Isolated database initialization and widget tests for Slicer."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from OpenLIFUDatabase import OpenLIFUDatabaseLogic, OpenLIFUDatabaseWidget
+import slicer
+from slicer.util import VTKObservationMixin
+
+from OpenLIFUDatabase import OpenLIFUDatabaseLogic, OpenLIFUDatabaseParameterNode, OpenLIFUDatabaseWidget
+
+
+class ParameterObserverTest(unittest.TestCase):
+    def test_repeated_visits_replacement_and_cleanup(self):
+        # Exercise real MRML observers without opening the application database.
+        widget = OpenLIFUDatabaseWidget.__new__(OpenLIFUDatabaseWidget)
+        VTKObservationMixin.__init__(widget)
+        widget._parameterNode = widget._parameterNodeGuiTag = None
+        widget.ui = SimpleNamespace()
+        widget.logic = Mock()
+        widget.updateParametersFromSettings = Mock()
+        widget.updateSettingFromParameter = Mock()
+        widget.updateAll = Mock()
+        first = slicer.vtkMRMLScriptedModuleNode()
+        second = slicer.vtkMRMLScriptedModuleNode()
+        widget.logic.getParameterNode.side_effect = lambda: OpenLIFUDatabaseParameterNode(first)
+        for _ in range(8):
+            widget.enter()
+            widget.exit()
+        widget.enter()
+        widget.updateAll.reset_mock()
+        first.Modified()
+        widget.updateAll.assert_called_once_with()
+        widget.setParameterNode(OpenLIFUDatabaseParameterNode(second))
+        widget.updateAll.reset_mock()
+        first.Modified()
+        widget.updateAll.assert_not_called()
+        second.Modified()
+        widget.updateAll.assert_called_once_with()
+        widget.cleanup()
+        widget.cleanup()
+        widget.updateAll.reset_mock()
+        second.Modified()
+        widget.updateAll.assert_not_called()
+        self.assertIsNone(widget._parameterNode)
 
 
 class DatabaseLifecycleTest(unittest.TestCase):

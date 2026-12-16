@@ -134,6 +134,7 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
 
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
+        self.setParameterNode(None)
         self.removeObservers()
 
     def enter(self) -> None:
@@ -143,11 +144,7 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
         self.updateAll()
 
     def exit(self) -> None:
-        """Called each time the user opens a different module."""
-        # Do not react to parameter node changes (GUI will be updated when the user enters into the module)
-        if self._parameterNode:
-            self._parameterNode.disconnectGui(self._parameterNodeGuiTag)
-            self._parameterNodeGuiTag = None
+        """Keep one binding while hidden so Home can still set the database path."""
 
     def onSceneStartClose(self, caller, event) -> None:
         """Called just before the scene is closed."""
@@ -227,8 +224,15 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
         Observation is needed because when the parameter node is changed then the GUI must be updated immediately.
         """
 
-        if self._parameterNode:
+        if self._parameterNode is not None:
+            # getParameterNode returns a new wrapper on every visit. Compare
+            # the underlying node to avoid adding more GUI and VTK observers.
+            if inputParameterNode is not None and inputParameterNode.parameterNode is self._parameterNode.parameterNode:
+                return
             self._parameterNode.disconnectGui(self._parameterNodeGuiTag)
+            self._parameterNodeGuiTag = None
+            self._parameterNode.RemoveObserver(self._parameterObserverTag)
+            self._parameterObserverTag = None
 
         self._parameterNode = inputParameterNode
         if self._parameterNode:
@@ -237,7 +241,9 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
             # connection between, e.g. the content within the ctk line edit and
             # the parameter node will always update each other
             self._parameterNodeGuiTag = self._parameterNode.connectGui(self.ui)
-            self.addObserver(self._parameterNode, vtk.vtkCommand.ModifiedEvent, self.onParameterNodeModified)
+            self._parameterObserverTag = self._parameterNode.AddObserver(
+                vtk.vtkCommand.ModifiedEvent, self.onParameterNodeModified
+            )
 
     def onParameterNodeModified(self, caller, event) -> None:
         # Update QSettings from changed parameter node
