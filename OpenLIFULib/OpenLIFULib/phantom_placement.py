@@ -5,8 +5,9 @@ import numpy as np
 import slicer
 
 from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
-from OpenLIFULib.ear_screen import registered_phantom, session_screen
+from OpenLIFULib.ear_screen import NoPassingPose, registered_phantom, session_screen
 from OpenLIFULib.lazyimport import openlifu_lz, threadpoolctl_lz
+from OpenLIFULib.rejected_sites import Rejections, inspect_rejections
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, rigid_pose
 from OpenLIFULib.transform_conversion import transducer_transform_node_from_openlifu
@@ -41,14 +42,29 @@ class Proposal:
         return np.array_equal(self.points, points) and self.source == source_key(session, points)
 
 
+@dataclass
+class RejectionReview:
+    points: np.ndarray
+    limits: Envelope
+    source: tuple
+    result: Rejections
+
+    def matches(self, session, points, limits):
+        return (self.limits == limits and np.array_equal(self.points, points)
+                and self.source == source_key(session, points))
+
+
 def source_key(session, points):
     screen = session_screen(session, points)
     volume = session.volume_node
     skin = get_skin_segmentation(volume)
-    array = session.get_transducer().transducer.transducer
+    wrapper = session.get_transducer()
+    array = wrapper.transducer.transducer
+    body = getattr(wrapper, "body_model_node", None)
+    mesh = body.GetPolyData() if body else None
     protocol = session.get_protocol().protocol
     options = protocol.virtual_fit_options
-    return (array.units, repr(getattr(protocol, "focal_pattern", None)),
+    return (mesh.GetMTime() if mesh else None, array.units, repr(getattr(protocol, "focal_pattern", None)),
             session.get_session_id(), volume.GetID(), volume.GetImageData().GetMTime(),
             tuple(get_IJK2RAS(volume).flat),
             bool(volume.GetParentTransformNode()), array.id, repr(options),
@@ -218,7 +234,20 @@ def propose(session, points, limits):
             options=options, skin_mesh=skin.GetPolyData())
     poses = [rigid_pose(LPS_TO_RAS @ transform) for transform in candidates]
     pattern = getattr(session.get_protocol().protocol, "focal_pattern", None)
-    eligible, report = screen.filter_poses(poses) if screen is not None else (poses, "")
+    try:
+        eligible, report = screen.filter_poses(poses) if screen is not None else (poses, "")
+    except NoPassingPose as exc:
+        if poses and screen.shapes and screen.air and screen.orbits:
+            from vtk.util.numpy_support import vtk_to_numpy
+
+            try:
+                mesh = session.get_transducer().body_model_node.GetPolyData()
+                result = inspect_rejections(screen, poses, array.get_standoff_transform_in_units("mm"),
+                                            vtk_to_numpy(mesh.GetPoints().GetData()), limits)
+                exc.review = RejectionReview(points.copy(), limits, source_key(session, points), result)
+            except (ValueError, RuntimeError, AttributeError, TypeError) as error:
+                exc.args = (f"{exc}\nSite review unavailable. {error}",)
+        raise
     choices = rank_placements(points, eligible, limits, pattern, array.units)
     return Proposal(points.copy(), choices, len(poses), limits, source_key(session, points), ear_report=report)
 

@@ -8,9 +8,10 @@ import vtk
 
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
 from OpenLIFULib.ear_review import EarReview
-from OpenLIFULib.ear_screen import SHAPES, session_screen
+from OpenLIFULib.ear_screen import NoPassingPose, SHAPES, session_screen
 from OpenLIFULib.overlay_preview import is_phantom
 from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose
+from OpenLIFULib.rejection_display import RejectionDisplay
 from OpenLIFULib.steering_display import SteeringDisplay
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, pose_difference, rigid_pose
 from OpenLIFULib.targets import get_target_candidates
@@ -177,6 +178,7 @@ class PhantomCoverage:
         panel.layout.insertWidget(3, self.placements_box)
         self.placements_box.currentIndexChanged.connect(self.select_placement)
         self.placements_box.hide()
+        self.rejected = RejectionDisplay(panel, self)
         self.ears = EarReview(self)
         self.edit(None)
 
@@ -269,6 +271,8 @@ class PhantomCoverage:
     def set_active(self, active, *, localization=False):
         self.active = active
         self.in_localization = active and localization
+        if not active or localization:
+            self.rejected.draw([], False)
         if not active:
             self.ears.clear()
             self.display.remove_models()
@@ -285,6 +289,7 @@ class PhantomCoverage:
         self.ears.clear()
         self.display.clear()
         self.cache.clear()
+        self.rejected.clear()
         self.required.clear()
         self.proposal = None
         self.message = ""
@@ -374,6 +379,7 @@ class PhantomCoverage:
         self.placements_box.blockSignals(previous)
 
     def discard(self, *args):
+        self.rejected.clear()
         self.proposal = None
         self.message = ""
         self.schedule()
@@ -405,6 +411,9 @@ class PhantomCoverage:
                 self.proposal = propose(session, points, limits)
                 self.list_placements()
                 self.display.key = "Proposal"
+        except NoPassingPose as exc:
+            self.rejected.review = exc.review
+            self.message = str(exc)
         except Exception as exc:
             self.message = f"Placement unavailable. {exc}"
         self.refresh()
@@ -430,7 +439,9 @@ class PhantomCoverage:
         limits = self.limits()
         points, source, nodes = self.targets(session)
         self.find.setEnabled(bool(len(points)))
-        if self.proposal and not self.proposal.matches(session, points):
+        review = self.rejected.review
+        if ((self.proposal and not self.proposal.matches(session, points))
+                or (review and not review.matches(session, points, limits))):
             self.discard()
             self.message = "Targets or inputs changed. Find a placement again."
         if not len(points):
@@ -520,11 +531,18 @@ class PhantomCoverage:
             before, after = inside["Planned"], inside["Localized"]
             lines.append(f"Centres lost {(before & ~after).sum()}   ·   gained {(after & ~before).sum()}")
             lines.append(difference_text(poses["Planned"][1], poses["Localized"][1]))
+        if self.rejected.review:
+            self.rejected.draw(nodes, self.active and self.group_fit and not self.in_localization)
         if self.active and (self.group_fit or self.in_localization):
             self.display.draw(poses, points, nodes, limits)
         elif self.active:
             self.display.clear()
         return "\n".join(lines)
+
+    def clear_rejection(self):
+        if self.rejected.review:
+            self.rejected.clear()
+            self.message = ""
 
     def refresh(self):
         self.stop_observing()
@@ -540,12 +558,13 @@ class PhantomCoverage:
         old_mode = self.mode
         self.sync_scope(session)
         if self.mode != old_mode:
-            self.proposal = None
+            self.discard()
         self.find.setEnabled(False)
         self.use.setEnabled(False)
         if self.localization._running_wizard:
             self.ears.clear()
             self.display.clear()
+            self.clear_rejection()
             text = "Waiting for localization to finish."
         else:
             try:
@@ -557,9 +576,11 @@ class PhantomCoverage:
                 text = self.report(session)
             except (ValueError, RuntimeError) as exc:
                 self.display.clear()
+                self.clear_rejection()
                 text = f"Coverage unavailable. {exc}"
             except Exception:
                 self.display.clear()
+                self.clear_rejection()
                 logging.exception("Unable to compare phantom placements")
                 text = "Coverage unavailable. Check the session inputs."
         self.dismiss.setVisible(bool(self.proposal or self.message))
