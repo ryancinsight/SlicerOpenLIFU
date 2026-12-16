@@ -42,6 +42,56 @@ class EarScreenTest(unittest.TestCase):
         self.assertIn("1/2 retained", text)
         self.assertIs(kept[0], pose)
 
+    def test_air_and_forward_orbital_screening(self):
+        from OpenLIFULib.ear_screen import AirVoxels, OrbitalVoxels
+
+        # Synthetic masks on the same grid. Housing at the origin, beam along Z.
+        grid = np.eye(4)
+        grid[:3, 3] = [-30, -60, -5]
+        eyes = np.zeros((65, 80, 51), np.uint8)
+        eyes[30, 1, 3], eyes[60, 2, 3] = 1, 2
+        orbits = OrbitalVoxels(eyes, grid, [0, 1, 0])
+        air = np.zeros_like(eyes)
+        air[41, 60, 45] = 1
+        boxes = np.array([[[-55, 20, 0], [-50, 25, 10]], [[50, 20, 0], [55, 25, 10]]])
+        def screen(radius):
+            return EarScreen(boxes, [[-4, -4, -5], [4, 4, 0]],
+                             [[-2, -2, 0], [2, 2, 0]], [[10, 0, 40]], radius,
+                             air=AirVoxels(air, grid), orbits=orbits)
+
+        hits = screen(0).conflicts(np.eye(4))
+        self.assertEqual(hits.tolist(), [[False, False], [False, False], [False, False],
+                                         [True, False], [False, False]])
+        self.assertTrue(screen(1).conflicts(np.eye(4))[2, 1])
+        self.assertNotEqual(screen(1).key, screen(0).key)
+        pose = np.eye(4)
+        pose[1, 3] = -70  # behind the eyes
+        self.assertFalse(screen(0).conflicts(pose).any())
+        kept, text = screen(0).filter_poses([np.eye(4), pose])
+        self.assertIs(kept[0], pose)
+        self.assertIn("Orbits · housing or cover 1", text)
+        self.assertEqual(screen(0).air.counts(np.array([[11, 0, 40], [12, 0, 40]])).tolist(), [1])
+        eyes[39, 60, 40] = 1
+        orbits = OrbitalVoxels(eyes, grid, [0, 1, 0])
+        self.assertTrue(screen(0).conflicts(np.eye(4))[3, 1])
+        with self.assertRaises(ValueError):
+            OrbitalVoxels(eyes, grid, [0, -1, 0])
+
+    def test_both_masks_required_and_rotated_forward_projection(self):
+        from OpenLIFULib.ear_screen import AirVoxels, OrbitalVoxels
+
+        labels = np.array([[[1]], [[2]]], dtype=np.uint8)
+        grid = np.eye(4)
+        orbits = OrbitalVoxels(labels, grid, [.6, .8, 0])
+        body = np.array([[59, 79, -1], [61, 81, 1]])
+        self.assertTrue(orbits.housing(np.eye(3), body).all())
+        self.assertFalse(orbits.housing(np.eye(3), body + [20, 0, 0]).any())
+        with self.assertRaises(ValueError):
+            EarScreen(ear_boxes(self.session), None, None, None, 0, orbits=orbits)
+        with self.assertRaises(ValueError):
+            EarScreen(ear_boxes(self.session), None, None, None, 0, orbits=orbits,
+                      air=AirVoxels(np.ones((1, 1, 1), np.uint8), grid))
+
     def test_missing_invalid_and_nonphantom(self):
         self.attrs["phantom"] = False
         self.assertIsNone(ear_boxes(self.session))
