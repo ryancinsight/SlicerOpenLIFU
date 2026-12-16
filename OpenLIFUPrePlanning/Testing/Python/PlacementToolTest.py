@@ -253,6 +253,22 @@ class PlacementToolTest(unittest.TestCase):
         t.advance()
         t.show_result.assert_called_once_with("result")
 
+    def test_cancel_during_final_mask_read_cannot_apply_result(self):
+        t = self.tool
+        self.start_search(t)
+        t.show_result = MagicMock()
+        running = t.job
+        observed = []
+        def cancel():
+            observed.append(t.job)
+            t.toggle_search()
+        t.checked_source.side_effect = cancel
+        t.advance()
+        self.assertEqual(observed, [running])
+        t.show_result.assert_not_called()
+        self.assertIsNone(t.job)
+        self.assertTrue(t.drag.enabled)
+
     def test_result_preserves_exact_orientation_and_only_previews(self):
         t = self.tool
         t.stand = np.eye(4)
