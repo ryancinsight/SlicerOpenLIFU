@@ -299,13 +299,14 @@ def exclusions(session):
     return shapes
 
 
-def session_screen(session, points):
+def session_screen(session, points, *, wrapper=None, protocol=None):
     geometry = exclusions(session)
     if geometry is None:
         return None
     from openlifu import Point
     from openlifu.bf.focal_patterns import SinglePoint, Wheel
-    wrapper = session.get_transducer()
+    if wrapper is None:
+        wrapper = session.get_transducer()
     array = wrapper.transducer.transducer
     body = wrapper.body_model_node
     if array.units != "mm" or body is None or body.GetPolyData() is None:
@@ -313,7 +314,9 @@ def session_screen(session, points):
     if body.GetParentTransformNode() != wrapper.transform_node:
         raise ValueError("Finish moving the transducer housing before ear screening.")
     bounds = np.asarray(body.GetPolyData().GetBounds()).reshape(3, 2).T
-    pattern = session.get_protocol().protocol.focal_pattern
+    if protocol is None:
+        protocol = session.get_protocol()
+    pattern = protocol.protocol.focal_pattern
     if type(pattern) is Wheel and pattern.distance_units == "mm":
         pattern.get_targets(Point(position=[0, 0, 1]))
         radius = pattern.spoke_radius

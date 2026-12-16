@@ -5,7 +5,7 @@ import numpy as np
 import slicer
 
 from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
-from OpenLIFULib.ear_screen import session_screen
+from OpenLIFULib.ear_screen import registered_phantom, session_screen
 from OpenLIFULib.lazyimport import openlifu_lz, threadpoolctl_lz
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, rigid_pose
@@ -164,6 +164,37 @@ def rank_placements(points, poses, limits, pattern, units):
         _, _, bounds, pose = min(scored, key=lambda row: (row[primary], row[secondary]))
         choices.append(Placement(name, pose, bounds))
     return choices
+
+
+def single_fit_inputs(session, volume, target, transducer, protocol):
+    """Screen the actual selections. Progress callbacks may process scene edits."""
+    if session is None or not registered_phantom(session):
+        return None, None
+    if (volume != session.volume_node or target.GetParentTransformNode()
+            or target.GetScene() != slicer.mrmlScene or target.GetNumberOfControlPoints() != 1
+            or target.GetNthControlPointPositionStatus(0) != target.PositionDefined):
+        raise ValueError("Select the paired phantom volume and a defined, untransformed target.")
+    point = np.array([target.GetNthControlPointPositionWorld(0)])
+    screen = session_screen(session, point, wrapper=transducer, protocol=protocol)
+    if not screen or not screen.air or not screen.orbits:
+        raise ValueError("Missing phantom no-pass masks.")
+    for name, mask in (("CT air", screen.air), ("an orbit", screen.orbits), ("an ear", screen.shapes)):
+        if mask and mask.membership(point).any():
+            raise ValueError(f"{target.GetName()} is inside {name}. Check this target before fitting.")
+    key = (session.get_session_id(), volume.GetID(), volume.GetImageData().GetMTime(),
+           target.GetID(), target.GetName(), tuple(point[0]), screen.key,
+           transducer.transducer.transducer.id, protocol.protocol.id, repr(protocol.protocol.virtual_fit_options),
+           repr(protocol.protocol.focal_pattern),
+           tuple(transducer.transducer.transducer.get_standoff_transform_in_units("mm").flat))
+    return key, screen
+
+
+def filter_single_fits(transforms, screen, limit):
+    """Keep native ranking and original LPS transforms, after the RAS screen."""
+    poses = [rigid_pose(LPS_TO_RAS @ transform) for transform in transforms]
+    kept, _ = screen.filter_poses(poses)
+    accepted = {id(pose) for pose in kept}
+    return [t for pose, t in zip(poses, transforms) if id(pose) in accepted][:limit]
 
 
 def propose(session, points, limits):
