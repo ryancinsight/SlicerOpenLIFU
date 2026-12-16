@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from OpenLIFULib.steering_geometry import Envelope, array_points, pose_difference, rigid_pose
+from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, pose_difference, rigid_pose
 
 
 class SteeringGeometryTest(unittest.TestCase):
@@ -37,6 +37,29 @@ class SteeringGeometryTest(unittest.TestCase):
         self.assertEqual(Envelope().best_index(points, poses), 2)
         self.assertEqual(Envelope(radius=6).best_index(points, poses), 1)
         self.assertEqual(Envelope().best_index(points, [poses[0]] * 2), 0)
+
+    def test_all_focus_bounds_round_outward(self):
+        groups = np.array([[[0, 0, 50], [12, 16, 29.999]], [[20.001, 0, 50], [0, 0, 51.001]]])
+        raw = PatternBounds.from_foci(groups)
+        self.assertEqual(raw, PatternBounds(20.001, 29.999, 51.001))
+        limits = raw.preview_limits()
+        self.assertEqual(limits, Envelope(20.1, 29.9, 51.1))
+        self.assertTrue((limits.margins(groups) >= 0).all())
+        for trial in (Envelope(20, 29.9, 51.1), Envelope(20.1, 30, 51.1), Envelope(20.1, 29.9, 51)):
+            self.assertTrue((trial.margins(groups) < 0).any())
+
+    def test_unrepresentable_and_flat_patterns(self):
+        for z in (0, 50, 500):
+            point = [[[0, 0, z]]]
+            limits = PatternBounds.from_foci(point).preview_limits()
+            self.assertEqual(limits.radius, 0.1)
+            self.assertAlmostEqual(limits.far - limits.near, 0.1)
+            self.assertTrue((limits.margins(point) >= 0).all())
+        for focus in ([0, 0, -1], [0, 0, 501], [501, 0, 2]):
+            self.assertIsNone(PatternBounds.from_foci([[focus]]).preview_limits())
+        for invalid in ([], [1, 2, 3], [[1, 2, 3]], [[[0, np.nan, 0]]]):
+            with self.assertRaises(ValueError):
+                PatternBounds.from_foci(invalid)
 
     def test_invalid_inputs(self):
         for args in ((1, 1, 1), (0, 0, 1), (1, -1, 2), (np.nan, 1, 2), (3, 1, np.inf)):

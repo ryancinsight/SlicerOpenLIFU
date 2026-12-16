@@ -41,6 +41,37 @@ def array_points(points_ras, pose):
 
 
 @dataclass(frozen=True)
+class PatternBounds:
+    """Tight coaxial bounds on focus positions at one fixed pose, before display rounding."""
+    radius: float
+    near: float
+    far: float
+
+    @classmethod
+    def from_foci(cls, foci):
+        points = np.asarray(foci, dtype=float)
+        if points.ndim != 3 or points.shape[2] != 3 or not points.size or not np.isfinite(points).all():
+            raise ValueError("Expected a complete set of finite 3D foci for every target.")
+        radii = np.hypot(points[..., 0], points[..., 1])
+        return cls(float(radii.max()), float(points[..., 2].min()), float(points[..., 2].max()))
+
+    def preview_limits(self):
+        """Round outwards on the 0.1 mm controls. Never clip a required focus."""
+        if self.near < 0 or self.radius > 500 or self.far > 500:
+            return None
+        radius = max(1, int(np.ceil(self.radius * 10)))
+        near = int(np.floor(self.near * 10))
+        far = int(np.ceil(self.far * 10))
+        # A point or planar pattern needs a nonzero display height.
+        if near == far:
+            if far == 5000:
+                near -= 1
+            else:
+                far += 1
+        return Envelope(radius / 10, near / 10, far / 10)
+
+
+@dataclass(frozen=True)
 class Envelope:
     """Cylindrical approximation of the representative 2×400 kHz steering ranges.
 

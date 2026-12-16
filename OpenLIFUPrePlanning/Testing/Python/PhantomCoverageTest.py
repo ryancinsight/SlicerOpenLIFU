@@ -87,6 +87,36 @@ class PhantomCoverageTest(unittest.TestCase):
         self.assertIn("2/3 centres", self.display())
         self.assertEqual(self.fit.GetAttribute("VF:approvalStatus"), "0")
 
+    def test_required_limits_follow_selected_pose_and_wheel(self):
+        self.controller.set_active(True)
+        tracked = np.eye(4)
+        tracked[0, 3] = -3
+        slicer.util.updateTransformMatrixFromArray(self.tracked, tracked)
+        initial = self.controller.limits()
+        text = self.display()
+        self.assertEqual(text.count("All 15 foci need"), 2)
+        self.assertEqual(self.controller.limits(), initial)
+        self.assertGreater(self.controller.required["Planned"].radius, 21)
+        self.assertGreater(self.controller.required["Localized"].radius, 24)
+        self.assertLess(self.controller.required["Planned"].near, 50)
+        self.assertGreater(self.controller.required["Planned"].far, 50)
+        self.b.preview_limits.click()
+        self.assertEqual(self.controller.limits(), self.controller.required["Localized"])
+        self.assertIn("3/3 full patterns", self.b.status.text)
+        self.wheel.num_spokes = 6
+        self.wheel.spoke_radius = 3
+        self.assertIn("All 21 foci need", self.display())
+        self.assertGreater(self.controller.required["Localized"].radius, self.controller.limits().radius)
+        self.a.choice.setCurrentIndex(self.a.choice.findText("Planned"))
+        self.a.preview_limits.click()
+        self.assertEqual(self.controller.limits(), self.controller.required["Planned"])
+        self.controller.edit(None)
+        self.assertEqual(self.controller.limits(), initial)
+        self.wheel.distance_units = "cm"
+        self.assertIn("Pattern unavailable", self.display())
+        self.assertFalse(self.controller.required)
+        self.assertTrue(self.a.preview_limits.isHidden())
+
     def test_rotation_refresh_and_session_isolation(self):
         self.display()
         self.controller.timer.stop()
