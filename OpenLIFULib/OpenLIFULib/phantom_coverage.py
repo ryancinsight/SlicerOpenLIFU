@@ -125,8 +125,9 @@ class PhantomCoverage:
         actions = qt.QHBoxLayout()
         panel.layout.insertLayout(2, actions)
         self.find = qt.QPushButton("Find one placement")
-        self.find.setToolTip("Search around the target median. Compare the most centres within the entered "
-                             "limits with the smallest radius and shortest depth span for all foci. "
+        self.find.setToolTip("Search around the target median. Coarse angular steps may be halved. "
+                             "Rank Wheels by complete patterns, then centres within the entered limits. "
+                             "Compare the smallest radius and shortest depth span for all foci. "
                              "Does not select or approve a virtual fit.")
         self.find.clicked.connect(self.search)
         actions.addWidget(self.find)
@@ -348,7 +349,7 @@ class PhantomCoverage:
         poses = {key: (label, pose) for key, label, pose in self.placements(session)}
         lines = [f"{source}  ·  {len(points)} centres"]
         if self.proposal:
-            poses["Proposal"] = (f"Median search · {self.proposal.count} protocol candidates",
+            poses["Proposal"] = (f"Median search · {self.proposal.count} sampled placements",
                                  self.proposal.pose)
             if len(self.proposal.choices) == 1:
                 lines.append("No full-pattern minimum available for these candidates and pattern.")
