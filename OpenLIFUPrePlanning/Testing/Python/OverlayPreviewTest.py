@@ -33,11 +33,14 @@ class OverlayPreviewTest(unittest.TestCase):
         self.session = SimpleNamespace(volume_node=mr, target_nodes=[],
                                        session=SimpleNamespace(session=SimpleNamespace(attrs={})))
         self.params = SimpleNamespace(loaded_session=self.session)
+        self.parent = qt.QWidget()
+        qt.QVBoxLayout(self.parent)
+        self.addCleanup(self.parent.deleteLater)
         self.viewer = SimpleNamespace(
             logic=SimpleNamespace(getParameterNode=lambda: self.params),
             overlay_nodes=(mr, ct), draft_node=seg, draft_ids=ids,
-            session_pair=True, draft_folder=True, session_bar=qt.QToolBar(),
-            session_checks=[qt.QCheckBox(), qt.QCheckBox()], restore_review_pair=lambda: None)
+            session_pair=True, draft_folder=True, session_bar=qt.QToolBar(self.parent),
+            session_checks=[qt.QCheckBox(self.parent) for _ in range(2)], restore_review_pair=lambda: None)
 
     def test_regions_and_validation(self):
         for region in range(3):
@@ -59,10 +62,7 @@ class OverlayPreviewTest(unittest.TestCase):
             overlay_points(self.viewer, 0, 5)
 
     def test_temporary_model_is_never_a_target(self):
-        parent = qt.QWidget()
-        qt.QVBoxLayout(parent)
-        self.addCleanup(parent.deleteLater)
-        preview = OverlayPreview(parent, self.viewer, None)
+        preview = OverlayPreview(self.parent, self.viewer, None)
         self.addCleanup(preview.cleanup)
         before = get_target_candidates()
         preview.auto.setChecked(False)
@@ -96,10 +96,7 @@ class OverlayPreviewTest(unittest.TestCase):
         np.testing.assert_allclose(distances, 1, atol=1e-4)
 
     def test_automatic_preview(self):
-        parent = qt.QWidget()
-        qt.QVBoxLayout(parent)
-        self.addCleanup(parent.deleteLater)
-        preview = OverlayPreview(parent, self.viewer, None)
+        preview = OverlayPreview(self.parent, self.viewer, None)
         self.addCleanup(preview.cleanup)
         self.assertTrue(preview.auto.checked)
         self.assertEqual(preview.overlap.value, 60)

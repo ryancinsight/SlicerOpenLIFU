@@ -134,6 +134,7 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
 
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
+        self.setParameterNode(None)
         self.removeObservers()
 
     def enter(self) -> None:
@@ -143,11 +144,7 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
         self.updateAll()
 
     def exit(self) -> None:
-        """Called each time the user opens a different module."""
-        # Do not react to parameter node changes (GUI will be updated when the user enters into the module)
-        if self._parameterNode:
-            self._parameterNode.disconnectGui(self._parameterNodeGuiTag)
-            self._parameterNodeGuiTag = None
+        """Keep one binding while hidden so Home can still set the database path."""
 
     def onSceneStartClose(self, caller, event) -> None:
         """Called just before the scene is closed."""
@@ -170,7 +167,10 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
 
     @display_errors
     def onLoadDatabaseClicked(self, checked:bool):
-        path = Path(self.ui.databaseDirectoryLineEdit.currentPath)
+        selected = self.ui.databaseDirectoryLineEdit.currentPath
+        if not selected or not selected.strip():
+            raise ValueError("Select a database directory before connecting.")
+        path = Path(selected)
 
         if not self.logic.path_is_openlifu_database_root(path):
             if not slicer.util.confirmYesNoDisplay(
@@ -224,8 +224,15 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
         Observation is needed because when the parameter node is changed then the GUI must be updated immediately.
         """
 
-        if self._parameterNode:
+        if self._parameterNode is not None:
+            # getParameterNode returns a new wrapper on every visit. Compare
+            # the underlying node to avoid adding more GUI and VTK observers.
+            if inputParameterNode is not None and inputParameterNode.parameterNode is self._parameterNode.parameterNode:
+                return
             self._parameterNode.disconnectGui(self._parameterNodeGuiTag)
+            self._parameterNodeGuiTag = None
+            self._parameterNode.RemoveObserver(self._parameterObserverTag)
+            self._parameterObserverTag = None
 
         self._parameterNode = inputParameterNode
         if self._parameterNode:
@@ -234,7 +241,9 @@ class OpenLIFUDatabaseWidget(ScriptedLoadableModuleWidget, VTKObservationMixin, 
             # connection between, e.g. the content within the ctk line edit and
             # the parameter node will always update each other
             self._parameterNodeGuiTag = self._parameterNode.connectGui(self.ui)
-            self.addObserver(self._parameterNode, vtk.vtkCommand.ModifiedEvent, self.onParameterNodeModified)
+            self._parameterObserverTag = self._parameterNode.AddObserver(
+                vtk.vtkCommand.ModifiedEvent, self.onParameterNodeModified
+            )
 
     def onParameterNodeModified(self, caller, event) -> None:
         # Update QSettings from changed parameter node
@@ -385,7 +394,7 @@ class OpenLIFUDatabaseLogic(ScriptedLoadableModuleLogic):
         }
 
         for relative_path in required_structure:
-            if not (path / relative_path).exists():
+            if not (path / relative_path).is_file():
                 return False
 
         return True
@@ -394,6 +403,17 @@ class OpenLIFUDatabaseLogic(ScriptedLoadableModuleLogic):
     def copy_preinitialized_database(destination):
         destination = Path(destination)
         db_source = Path(slicer.util.getModuleWidget('OpenLIFUDatabase').resourcePath(os.path.join("openlifu-database", "empty_db")))
+
+        if not OpenLIFUDatabaseLogic.path_is_openlifu_database_root(db_source):
+            raise FileNotFoundError(f"Incomplete OpenLIFU database template at {db_source}.")
+
+        # A missing index can indicate an incomplete database. Never overwrite
+        # the remaining records or silently combine them with empty indexes.
+        for entry in db_source.iterdir():
+            target = destination / entry.name
+            if target.is_symlink() or (target.exists() and (
+                    not entry.is_dir() or not target.is_dir() or any(target.iterdir()))):
+                raise FileExistsError(f"Existing database files at {target}. Choose an empty directory.")
 
         destination.mkdir(parents=True, exist_ok=True)
 
@@ -410,7 +430,10 @@ class OpenLIFUDatabaseLogic(ScriptedLoadableModuleLogic):
                 src_file = Path(root) / file
                 dest_file = dest_root / file
 
-                shutil.copy2(src_file, dest_file) # Copy file with metadata (preserves timestamps and permissions)
+                # Exclusive creation also protects files added after preflight.
+                with src_file.open("rb") as source, dest_file.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                shutil.copystat(src_file, dest_file)
                 copied_paths.append(dest_file)
 
         # Set permissions only on **newly copied files** (in case they existed)

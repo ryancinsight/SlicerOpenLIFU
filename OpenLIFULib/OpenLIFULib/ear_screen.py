@@ -274,12 +274,15 @@ def registered_phantom(session):
     return attrs.get("phantom") is True and "review_ct_id" in attrs
 
 
+def _ct_ear_review():
+    import slicer
+    return slicer.util.getModuleWidget("OpenLIFUData").ct_ears
+
+
 def registered_regions(session):
     if not registered_phantom(session):
         return None, None
-    import slicer
-    review = slicer.util.getModuleWidget("OpenLIFUData").ct_ears
-    air, orbits = review.build_regions(session)
+    air, orbits = _ct_ear_review().build_regions(session)
     if not isinstance(air, AirVoxels) or not isinstance(orbits, OrbitalVoxels):
         raise ValueError("Missing CT air or orbital masks.")
     return air, orbits
@@ -291,9 +294,7 @@ def exclusions(session):
     if attrs.get("phantom") is not True or (SHAPES not in attrs and (
             KEY in attrs or not registered_phantom(session))):
         return ear_boxes(session)
-    import slicer
-    review = slicer.util.getModuleWidget("OpenLIFUData").ct_ears
-    shapes, signature = review.build_shapes(session)
+    shapes, signature = _ct_ear_review().build_shapes(session)
     if SHAPES in attrs and signature != attrs[SHAPES]:
         raise ValueError("The saved ear shapes could not be reproduced. Check the pair and segment again.")
     return shapes
