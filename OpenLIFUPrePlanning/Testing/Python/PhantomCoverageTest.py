@@ -139,6 +139,39 @@ class PhantomCoverageTest(unittest.TestCase):
         self.assertEqual(clicks, [True])
         np.testing.assert_array_equal(result, values)
 
+    def test_mr_button_expands_only_and_requires_accept(self):
+        from OpenLIFULib.ear_review import edit_bounds
+
+        boxes = np.array([[[-10., -2, -5], [-5, 1, 7]], [[4, -2, -5], [10, 2, 5]]])
+        draft = np.array([[[-9., -2.11, -4], [-6, 1.01, 6]], [[3.99, -1, -3], [9, 1, 6.03]]])
+        expected = [[[-10, -2.2, -5], [-5, 1.1, 7]], [[3.9, -2, -5], [10, 2, 6.1]]]
+        original = boxes.copy()
+
+        def click(accept):
+            dialog = qt.QApplication.activeModalWidget()
+            try:
+                button = next(b for b in dialog.findChildren("QPushButton") if b.text.startswith("Extend"))
+                button.click()
+                box = dialog.findChildren("QDialogButtonBox")[0]
+                box.button(qt.QDialogButtonBox.Ok if accept else qt.QDialogButtonBox.Cancel).click()
+            finally:
+                if dialog.isVisible():
+                    dialog.reject()
+
+        source = ("test", self.volume)
+        with patch("OpenLIFULib.ear_review.read_mr_ears", return_value=(None, draft)) as read:
+            qt.QTimer.singleShot(50, lambda: click(False))
+            self.assertIsNone(edit_bounds(self.controller.ears.edit, boxes, mr_source=source))
+            read.assert_called_once_with(*source)
+            qt.QTimer.singleShot(50, lambda: click(True))
+            result = edit_bounds(self.controller.ears.edit, boxes, mr_source=source)
+            np.testing.assert_array_equal(result, expected)
+            read.side_effect = ValueError("Misaligned draft")
+            qt.QTimer.singleShot(50, lambda: click(True))
+            unchanged = edit_bounds(self.controller.ears.edit, boxes, mr_source=source)
+            np.testing.assert_array_equal(unchanged, original)
+        np.testing.assert_array_equal(boxes, original)
+
     def test_invalid_ear_boxes_can_be_repaired(self):
         from OpenLIFULib.ear_screen import KEY
         c = self.controller
@@ -146,7 +179,7 @@ class PhantomCoverageTest(unittest.TestCase):
         with patch.object(c, "action_session", return_value=self.session), patch(
                 "OpenLIFULib.ear_review.edit_bounds", return_value=None) as editor:
             c.ears.change()
-            editor.assert_called_once_with(c.ears.edit, None, True)
+            editor.assert_called_once_with(c.ears.edit, None, True, None)
         self.assertEqual(self.session.session.session.attrs[KEY], {"left": []})
 
     def test_ear_overlay_visibility_and_cleanup(self):
