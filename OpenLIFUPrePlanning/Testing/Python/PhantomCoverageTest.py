@@ -116,6 +116,59 @@ class PhantomCoverageTest(unittest.TestCase):
         self.display()
         self.assertIsNone(c.display.envelope)
 
+    def test_ear_editor_accepts_only_increasing_coordinates(self):
+        from OpenLIFULib.ear_review import edit_bounds
+        values = np.array([[[-10, -2, -5], [-5, 1, 7]], [[4, -2, -5], [10, 2, 5]]])
+        clicks = []
+
+        def check_dialog():
+            dialog = qt.QApplication.activeModalWidget()
+            try:
+                ok = dialog.findChildren("QDialogButtonBox")[0].button(qt.QDialogButtonBox.Ok)
+                ok.click()
+                clicks.append(dialog.isVisible())
+                for field, value in zip(dialog.findChildren("QLineEdit"), values.ravel()):
+                    field.setText(str(value))
+                ok.click()
+            finally:
+                if dialog.isVisible():
+                    dialog.reject()
+
+        qt.QTimer.singleShot(100, check_dialog)
+        result = edit_bounds(self.controller.ears.edit, None)
+        self.assertEqual(clicks, [True])
+        np.testing.assert_array_equal(result, values)
+
+    def test_invalid_ear_boxes_can_be_repaired(self):
+        from OpenLIFULib.ear_screen import KEY
+        c = self.controller
+        self.session.session.session.attrs[KEY] = {"left": []}
+        with patch.object(c, "action_session", return_value=self.session), patch(
+                "OpenLIFULib.ear_review.edit_bounds", return_value=None) as editor:
+            c.ears.change()
+            editor.assert_called_once_with(c.ears.edit, None, True)
+        self.assertEqual(self.session.session.session.attrs[KEY], {"left": []})
+
+    def test_ear_overlay_visibility_and_cleanup(self):
+        from OpenLIFULib.ear_screen import KEY
+        ears = self.controller.ears
+        boxes = {"left": [[-12, -4, -3], [-7, 5, 8]], "right": [[6, -4, -3], [13, 5, 8]]}
+        self.session.session.session.attrs[KEY] = boxes
+        ears.refresh(self.session, True)
+        model = ears.model
+        self.assertFalse(model.GetSaveWithScene())
+        self.assertFalse(model.GetSelectable())
+        np.testing.assert_allclose(model.GetPolyData().GetBounds(), [-12, 13, -4, 5, -3, 8])
+        ears.toggles[1].setChecked(False)
+        ears.refresh(self.session, True)
+        self.assertIsNone(model.GetScene())
+        self.assertFalse(ears.toggles[0].checked)
+        self.assertEqual(self.session.session.session.attrs[KEY], boxes)
+        ears.toggles[0].setChecked(True)
+        ears.refresh(self.session, True)
+        self.controller.set_active(False)
+        self.assertIsNone(ears.model)
+
     def test_before_after_and_limit_edits(self):
         pose = np.eye(4)
         pose[0, 3] = -3

@@ -17,6 +17,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/phantom_coverage.py
   OpenLIFULib/phantom_placement.py
   OpenLIFULib/ear_screen.py
+  OpenLIFULib/ear_review.py
   OpenLIFULib/phantom_simulation.py
   OpenLIFULib/ellipsoid_display.py
   OpenLIFULib/overlay_preview.py

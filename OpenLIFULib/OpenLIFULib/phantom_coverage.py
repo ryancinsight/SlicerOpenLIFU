@@ -7,6 +7,7 @@ import slicer
 import vtk
 
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
+from OpenLIFULib.ear_review import EarReview
 from OpenLIFULib.ear_screen import session_screen
 from OpenLIFULib.overlay_preview import is_phantom
 from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose
@@ -160,6 +161,7 @@ class PhantomCoverage:
         panel.layout.insertWidget(3, self.placements_box)
         self.placements_box.currentIndexChanged.connect(self.select_placement)
         self.placements_box.hide()
+        self.ears = EarReview(self)
         self.edit(None)
 
     @property
@@ -252,6 +254,7 @@ class PhantomCoverage:
         self.active = active
         self.in_localization = active and localization
         if not active:
+            self.ears.clear()
             self.display.remove_models()
         self.schedule()
 
@@ -263,6 +266,7 @@ class PhantomCoverage:
 
     def clear(self):
         self.stop_observing()
+        self.ears.clear()
         self.display.clear()
         self.cache.clear()
         self.required.clear()
@@ -423,6 +427,18 @@ class PhantomCoverage:
             lines.append("Ear clearance unchecked · no paired ear boxes supplied.")
         else:
             lines.append("Draft ear boxes · housing and straight-path bounds only. Acoustic exposure is unknown.")
+            counts = [int(np.count_nonzero(((points >= low) & (points <= high)).all(axis=1)))
+                      for low, high in screen.boxes]
+            lines.append(f"Centres in boxes · left {counts[0]}, right {counts[1]}")
+            if any(counts):
+                lines.append("Check the draft bounds and targets. Moving the array cannot move a target out of a box.")
+            if "Planned" not in poses:
+                wrapper = session.get_transducer()
+                transform = wrapper.transform_node
+                if transform.GetAttribute("matching_transform"):
+                    self.watch(transform, transform.TransformModifiedEvent, vtk.vtkCommand.ModifiedEvent)
+                    current = world_pose(transform, wrapper.transducer.transducer)
+                    lines.append("Current array · " + screen.describe(current))
             if self.proposal:
                 lines.append(self.proposal.ear_report)
         if self.proposal:
@@ -497,10 +513,12 @@ class PhantomCoverage:
         self.find.setEnabled(False)
         self.use.setEnabled(False)
         if self.localization._running_wizard:
+            self.ears.clear()
             self.display.clear()
             text = "Waiting for localization to finish."
         else:
             try:
+                self.ears.refresh(session, self.active and (self.group_fit or self.in_localization))
                 text = self.report(session)
             except (ValueError, RuntimeError) as exc:
                 self.display.clear()
