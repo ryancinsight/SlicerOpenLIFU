@@ -105,14 +105,27 @@ class PhantomCoverage:
         self.timer = qt.QTimer(planning.ui.permissionsWidget1)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
+        fit_layout = planning.ui.permissionsWidget2.layout()
+        self.scope_row = qt.QWidget()
+        row = qt.QFormLayout(self.scope_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.scope = qt.QComboBox()
+        self.scope.setToolTip("Rank a single placement for the entire list, or manage a fit for one target.")
+        row.addRow("Fit scope", self.scope)
+        self.scope_row.hide()
+        fit_layout.insertWidget(1, self.scope_row)
+        self.mode = None
+        self.scope.currentIndexChanged.connect(self.change_scope)
+        self.single_text = planning.ui.virtualfitButton.text
         self.panels = (
-            CoveragePanel(planning.ui.permissionsWidget1, 1, self),
+            CoveragePanel(planning.ui.permissionsWidget2, fit_layout.indexOf(planning.ui.virtualFitResultsOptions), self),
             CoveragePanel(localization.ui.permissionsWidget, 0, self),
         )
         self.proposal = None
         self.message = ""
         self.required = {}
         self.active = False
+        self.in_localization = False
         self.display = SteeringDisplay(self.panels, self.schedule)
         for panel in self.panels:
             panel.preview_limits = qt.QPushButton()
@@ -124,7 +137,7 @@ class PhantomCoverage:
         panel = self.panels[0]
         actions = qt.QHBoxLayout()
         panel.layout.insertLayout(2, actions)
-        self.find = qt.QPushButton("Find one placement")
+        self.find = qt.QPushButton("Run auto-fitting on overlay preview")
         self.find.setToolTip("Search around the target median. Coarse angular steps may be halved. "
                              "Rank Wheels by complete patterns, then centres within the entered limits. "
                              "Compare the smallest radius and shortest depth span for all foci. "
@@ -147,6 +160,57 @@ class PhantomCoverage:
         self.placements_box.currentIndexChanged.connect(self.select_placement)
         self.placements_box.hide()
         self.edit(None)
+
+    @property
+    def group_fit(self):
+        return self.mode in ("all", "preview")
+
+    def change_scope(self, index):
+        if index < 0 or self.planning._vf_interaction_in_progress:
+            return
+        self.mode = self.scope.itemData(index)
+        self.discard()
+        self.refresh()
+
+    def sync_scope(self, session):
+        ui = self.planning.ui
+        target = self.planning.algorithm_input_widget.inputs_dict["Target"]
+        options = []
+        if session is not None:
+            count = len(get_target_candidates())
+            preview = self.planning.overlay_preview
+            if count > 1:
+                options.append(("all", f"All targets ({count}) · one placement"))
+            if (preview.points is not None and preview.viewer.overlay_nodes
+                    and preview.viewer.overlay_nodes[0] == session.volume_node):
+                options.append(("preview", f"Overlay preview ({len(preview.points)}) · one placement"))
+            options.append(("single", "Selected target"))
+            if self.planning._vf_interaction_in_progress:
+                self.mode = "single"
+            if self.mode not in dict(options):
+                self.mode = options[0][0] if len(options) > 1 else None
+        else:
+            self.mode = None
+        previous = self.scope.blockSignals(True)
+        self.scope.clear()
+        for key, label in options:
+            self.scope.addItem(label, key)
+        if self.mode:
+            self.scope.setCurrentIndex(self.scope.findData(self.mode))
+        self.scope.blockSignals(previous)
+        self.scope_row.setVisible(len(options) > 1)
+        self.scope.setEnabled(not self.planning._vf_interaction_in_progress)
+        group = self.group_fit
+        for widget in (target.combo_box, target.label, ui.virtualFitResultsOptions):
+            widget.setVisible(not group)
+        ui.virtualfitButton.setVisible(self.mode != "preview")
+        ui.virtualfitButton.setText("Run auto-fitting for all targets" if group else self.single_text)
+        self.find.setVisible(self.mode == "preview")
+        if group:
+            ui.virtualfitButton.setToolTip(self.find.toolTip)
+        elif ui.virtualfitButton.toolTip == self.find.toolTip:
+            ui.virtualfitButton.setToolTip("Replace any existing virtual fit results for the selected target.")
+        self.panels[0].box.setVisible(group)
 
     def edit(self, source):
         defaults = Envelope()
@@ -183,8 +247,9 @@ class PhantomCoverage:
     def schedule(self, *args):
         self.timer.start(80)
 
-    def set_active(self, active):
+    def set_active(self, active, *, localization=False):
         self.active = active
+        self.in_localization = active and localization
         if not active:
             self.display.remove_models()
         self.schedule()
@@ -203,6 +268,7 @@ class PhantomCoverage:
         self.proposal = None
         self.message = ""
         self.volume = None
+        self.sync_scope(None)
         for panel in self.panels:
             panel.box.hide()
             panel.status.clear()
@@ -213,8 +279,10 @@ class PhantomCoverage:
 
     def targets(self, session):
         preview = self.planning.overlay_preview
-        if (preview.points is not None and preview.viewer.overlay_nodes
-                and preview.viewer.overlay_nodes[0] == session.volume_node):
+        if self.mode == "preview":
+            if (preview.points is None or not preview.viewer.overlay_nodes
+                    or preview.viewer.overlay_nodes[0] != session.volume_node):
+                raise ValueError("Overlay preview changed. Select the fit scope again.")
             return preview.points, "Overlay preview", []
         # Match Pre-Planning and session save, including unsaved manual additions.
         nodes = get_target_candidates()
@@ -323,7 +391,7 @@ class PhantomCoverage:
     def use_fit(self, *args):
         try:
             session = self.action_session()
-            if (self.proposal is None or self.planning.overlay_preview.points is not None
+            if (self.proposal is None or self.mode != "all"
                     or not self.planning.ui.virtualfitButton.isEnabled()):
                 raise ValueError("Add the preview to Targets and check virtual fitting inputs first.")
             if list(get_transducer_tracking_result_nodes_in_scene(session_id=session.get_session_id())):
@@ -331,6 +399,7 @@ class PhantomCoverage:
             with BusyCursor():
                 append_fit(self.planning, session, self.proposal, get_target_candidates(), self.limits())
                 self.display.key = "Planned"
+            self.mode = "single"
             self.discard()
         except Exception as exc:
             self.message = f"Could not add the fit. {exc}"
@@ -351,6 +420,10 @@ class PhantomCoverage:
         if self.proposal:
             poses["Proposal"] = (f"Median search · {self.proposal.count} sampled placements",
                                  self.proposal.pose)
+            origin = ", ".join(f"{v:.1f}" for v in self.proposal.pose[:3, 3])
+            axis = ", ".join(f"{v:.3f}" for v in self.proposal.pose[:3, 2])
+            lines.append(f"Array origin in RAS ({origin}) mm   ·   +Z direction ({axis})")
+            lines.append("Adding keeps existing fits. Approval applies only to the reference target.")
             if len(self.proposal.choices) == 1:
                 lines.append("No full-pattern minimum available for these candidates and pattern.")
             elif self.proposal.selected == 0:
@@ -381,7 +454,7 @@ class PhantomCoverage:
             if not inside["Proposal"].any():
                 lines.append("No centres inside at this placement.")
             elif not nodes:
-                lines.append("Add to Targets to use this proposal in Virtual Fitting.")
+                lines.append("Add the preview to Targets, then run auto-fitting again for all targets.")
             elif list(get_transducer_tracking_result_nodes_in_scene(session_id=session.get_session_id())):
                 lines.append("Existing localization kept. The proposal is for comparison only.")
             else:
@@ -390,8 +463,10 @@ class PhantomCoverage:
             before, after = inside["Planned"], inside["Localized"]
             lines.append(f"Centres lost {(before & ~after).sum()}   ·   gained {(after & ~before).sum()}")
             lines.append(difference_text(poses["Planned"][1], poses["Localized"][1]))
-        if self.active:
+        if self.active and (self.group_fit or self.in_localization):
             self.display.draw(poses, points, nodes, limits)
+        elif self.active:
+            self.display.clear()
         return "\n".join(lines)
 
     def refresh(self):
@@ -405,6 +480,10 @@ class PhantomCoverage:
             self.clear()
             self.volume = session.volume_node
             self.edit(None)
+        old_mode = self.mode
+        self.sync_scope(session)
+        if self.mode != old_mode:
+            self.proposal = None
         self.find.setEnabled(False)
         self.use.setEnabled(False)
         if self.localization._running_wizard:
@@ -430,4 +509,4 @@ class PhantomCoverage:
             key = self.display.key
             panel.preview_limits.setVisible(self.required.get(key) is not None)
             panel.preview_limits.setText(f"Preview required limits for {key}")
-            panel.box.show()
+            panel.box.setVisible(panel is self.panels[1] or self.group_fit)

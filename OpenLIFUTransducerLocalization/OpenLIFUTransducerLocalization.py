@@ -2142,7 +2142,7 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
         self.updateWorkflowControls()
         planning = getattr(slicer.modules, "OpenLIFUPrePlanningWidget", None)
         if hasattr(planning, "coverage"):
-            planning.coverage.set_active(True)
+            planning.coverage.set_active(True, localization=True)
 
     def exit(self) -> None:
         """Called each time the user opens a different module."""
