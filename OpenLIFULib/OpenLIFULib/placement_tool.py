@@ -11,7 +11,7 @@ from OpenLIFULib.overlay_preview import is_phantom, overlay_grid
 from OpenLIFULib.phantom_placement import _housing, source_key
 from OpenLIFULib.placement_region import PlacementRegion, Surface, contact_pose
 from OpenLIFULib.placement_search import optimize
-from OpenLIFULib.placement_session import PLACEMENT, REGIONS, save_placement
+from OpenLIFULib.placement_session import PLACEMENT, REGIONS, SIZES, save_placement
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
 from OpenLIFULib.steering_display import envelope_mesh, make_model
 from OpenLIFULib.steering_geometry import Envelope, array_points
@@ -19,6 +19,8 @@ from OpenLIFULib.pressure_envelope import REFERENCE, pressure_limits
 from OpenLIFULib.surface_drag import SurfaceDrag, region_mesh
 from OpenLIFULib.user_account_mode_util import get_current_user, get_user_account_mode_state
 from OpenLIFULib.util import BusyCursor, get_cur_db
+from OpenLIFULib.targets import batch_target_updates, get_target_candidates
+from OpenLIFULib.transducer_tracking_results import get_transducer_tracking_result_nodes_in_scene
 from OpenLIFULib.virtual_fit_results import get_virtual_fit_result_nodes
 
 
@@ -65,6 +67,12 @@ class PlacementTool:
         parent = planning.ui.permissionsWidget1.layout()
         parent.insertWidget(0, self.start)
         parent.insertWidget(1, self.box)
+        self.manual = {}
+        self.clear_button = qt.QPushButton("Clear all targets…")
+        self.clear_button.setToolTip("Remove session targets and their unapproved fits from the current scene.")
+        self.clear_button.clicked.connect(self.clear_all)
+        self.clear_button.hide()
+        parent.insertWidget(2, self.clear_button)
         planning.ui.permissionsWidget2.layout().insertWidget(0, self.shortcut)
         self.direct = qt.QPushButton("Auto-fit Expansion · 0.8 MPa")
         self.direct.setToolTip("Search skin position and roll for coverage after exclusions. Preview only.")
@@ -169,9 +177,92 @@ class PlacementTool:
             self.overlay.box.hide()
         visible = available and self.volume is None
         self.start.setVisible(visible)
+        self.clear_button.setVisible(visible)
         self.shortcut.setVisible(visible)
         source = self.viewer.logic.getParameterNode().loaded_session if visible else None
         self.direct.setVisible(bool(source and source.session.session.transducer_id == "openlifu_2x155"))
+
+    def remember_target(self, node):
+        # Single-point landmarks from other modules are not ours to delete.
+        if self.available():
+            session = self.viewer.logic.getParameterNode().loaded_session
+            self.manual[node] = (session.volume_node, session.get_session_id())
+
+    def clear_inputs(self):
+        if self.volume is not None or not self.available():
+            raise ValueError("Close placement and open the registered phantom first.")
+        session = self.coverage.action_session()
+        source = session.session.session
+        sid = session.get_session_id()
+        if not sid or self.viewer.logic.subject.id != source.subject_id:
+            raise ValueError("Reload the phantom session.")
+        db = get_cur_db()
+        _check_access(db.load_protocol(source.protocol_id))
+        if list(get_transducer_tracking_result_nodes_in_scene(session_id=sid)):
+            raise ValueError("This session has localization results. Rebuild in a new placement instead.")
+        owned = {n for n in session.target_nodes if n is not None and n.GetScene() == slicer.mrmlScene}
+        owned.update(n for n, owner in self.manual.items() if owner == (session.volume_node, sid)
+                     and n.GetScene() == slicer.mrmlScene and n.GetNumberOfControlPoints() == 1)
+        nodes = list(get_target_candidates())
+        if not owned:
+            raise ValueError("There are no session targets to clear.")
+        if set(nodes) != owned:
+            raise ValueError("The scene also contains other markups or incomplete targets. "
+                             "Resolve those before clearing session targets.")
+        names = {node.GetName() for node in nodes}
+        if len(names) != len(nodes):
+            raise ValueError("Resolve duplicate target names before clearing.")
+        fits = list(get_virtual_fit_result_nodes(session_id=sid))
+        if any(fit.GetAttribute("VF:targetID") not in names for fit in fits):
+            raise ValueError("A fit has no matching target. Reload the saved session.")
+        if any(fit.GetAttribute("VF:approvalStatus") != "0" for fit in fits):
+            raise ValueError("Revoke fit approvals first or rebuild in a separate placement.")
+        fingerprint = (db, source.subject_id, sid, session.volume_node,
+                       tuple((n, n.GetMTime()) for n in nodes + fits))
+        return session, nodes, fits, fingerprint
+
+    def clear_all(self, *args):
+        try:
+            session, nodes, fits, before = self.clear_inputs()
+            if not slicer.util.confirmYesNoDisplay(
+                    f"Remove all {len(nodes)} targets and {len(fits)} unapproved fits from this scene? "
+                    "The registered images, masks and saved placement are kept. "
+                    "Unsaved target edits will be lost. Saving this session will overwrite its target list. "
+                    "To change overlap without clearing, use Position transducer first.",
+                    "Clear all phantom targets"):
+                return
+            # The confirmation can dispatch scene, session or access changes.
+            session, nodes, fits, after = self.clear_inputs()
+            if before != after:
+                raise ValueError("Targets, fits or session changed. Review the list and try again.")
+            with BusyCursor(), batch_target_updates():
+                self.overlay.clear()
+                self.coverage.discard()
+                self.coverage.display.clear()
+                wrapper = session.get_transducer()
+                if wrapper.transform_node.GetAttribute("matching_transform") in {n.GetID() for n in fits}:
+                    wrapper.set_matching_transform(None)
+                for fit in fits:
+                    slicer.mrmlScene.RemoveNode(fit)
+                session.target_nodes = []
+                for node in nodes:
+                    slicer.mrmlScene.RemoveNode(node)
+                self.viewer.target_shapes.clear()
+                source = session.session.session
+                source.targets = []
+                source.virtual_fit_results = {}
+                source.attrs.pop(SIZES, None)
+                saved = source.attrs.get(PLACEMENT)
+                if isinstance(saved, dict):
+                    for key in ("region_voxels", "in_range_voxels", "covered_in_range_voxels", "rejected_centres"):
+                        saved.pop(key, None)
+                self.planning.logic.chosen_virtual_fit = None
+            self.planning.updateVirtualFitRelatedLabels()
+            self.planning.updateWorkflowControls()
+            self.coverage.schedule()
+            self.refresh()
+        except Exception as exc:
+            slicer.util.errorDisplay(str(exc), "Could not clear targets")
 
     def model(self, key, color, opacity, slices=True):
         node = make_model("Placement · " + key, color, opacity)
@@ -662,6 +753,7 @@ class PlacementTool:
             slicer.util.errorDisplay(f"Saved session {saved.id}. Could not display the first fit. {exc}")
 
     def node_removed(self, node):
+        self.manual.pop(node, None)
         if self.volume is not None and (node in self.watched or node in self.models.values()):
             self.stop()
 

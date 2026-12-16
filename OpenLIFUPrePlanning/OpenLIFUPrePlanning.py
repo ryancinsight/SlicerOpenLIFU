@@ -517,6 +517,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode")
         node.SetMaximumNumberOfControlPoints(1)
         node.SetName(slicer.mrmlScene.GenerateUniqueName("Target"))
+        self.placement_tool.remember_target(node)
         node.SetMarkupLabelFormat("%N")
 
         slicer.modules.markups.logic().StartPlaceMode(
