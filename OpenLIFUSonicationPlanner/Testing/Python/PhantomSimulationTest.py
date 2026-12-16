@@ -7,7 +7,56 @@ from openlifu import Point, Protocol
 from openlifu.bf.focal_patterns import Wheel
 from openlifu.sim import SimSetup
 
-from OpenLIFULib.phantom_simulation import prepare_phantom_protocol, select_matching_phantom_target
+from OpenLIFULib.phantom_simulation import (
+    field_preview_protocol, field_summary, field_window_options, prepare_phantom_protocol, select_matching_phantom_target,
+)
+
+
+class FieldWindowTest(unittest.TestCase):
+    def test_preview_is_explicit_and_private(self):
+        session = SimpleNamespace(session=SimpleNamespace(session=SimpleNamespace(attrs={"phantom": True})))
+        protocol = Protocol(focal_pattern=Wheel())
+        protocol.pulse.duration = 100 / protocol.pulse.frequency
+        self.assertEqual(field_window_options(session, protocol), (16, 32))
+        self.assertEqual(field_window_options(None, protocol), ())
+        self.assertEqual(field_window_options(session, Protocol()), ())
+        self.assertIs(field_preview_protocol(session, protocol, None), protocol)
+        from unittest.mock import patch
+        with patch("openlifu.sim.run_simulation", lambda: None):
+            with self.assertRaisesRegex(ValueError, "Dev Python"):
+                field_preview_protocol(session, protocol, 32)
+        with patch("openlifu.sim.run_simulation", lambda preview_cycles=None: None):
+            short = field_preview_protocol(session, protocol, 32)
+        self.assertEqual(short.sim_setup.options["preview_cycles"], 32)
+        self.assertEqual(short.pulse, protocol.pulse)
+        with self.assertRaisesRegex(ValueError, "multi-focus phantom"):
+            field_preview_protocol(None, short, None)
+        with self.assertRaisesRegex(ValueError, "multi-focus phantom"):
+            field_preview_protocol(None, protocol, 16)
+        single = replace(short, focal_pattern=Protocol().focal_pattern)
+        with self.assertRaisesRegex(ValueError, "multi-focus phantom"):
+            field_preview_protocol(session, single, None)
+        with self.assertRaisesRegex(ValueError, "multi-focus phantom"):
+            field_preview_protocol(session, single, 16)
+        self.assertNotIn("preview_cycles", protocol.sim_setup.options)
+        protocol.pulse.duration = 30 / protocol.pulse.frequency
+        self.assertEqual(field_window_options(session, protocol), (16,))
+        with self.assertRaises(ValueError):
+            field_preview_protocol(session, protocol, 32)
+
+    def test_loaded_window_not_next_selection(self):
+        import xarray as xr
+        ds = xr.Dataset()
+        solution = SimpleNamespace(simulation_result=ds)
+        self.assertIn("unknown", field_summary(solution))
+        for key, values in dict(source_cycles=[16., 16.], requested_cycles=[372., 372.],
+                                partial_field=[0, 1], pressure_scale_factor=[2., 3.],
+                                unscaled_mainlobe_pnp_MPa=[1., 2.]).items():
+            ds[key] = ("focal_point_index", values)
+        self.assertIn("Short field preview", field_summary(solution))
+        self.assertIn("Before scaling", field_summary(solution))
+        ds.partial_field.values[:] = 0
+        self.assertIn("Full source window", field_summary(solution))
 
 
 class PhantomVolumeViewsTest(unittest.TestCase):

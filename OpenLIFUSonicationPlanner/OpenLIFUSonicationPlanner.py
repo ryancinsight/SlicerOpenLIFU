@@ -42,7 +42,8 @@ from OpenLIFULib.util import (
 )
 from OpenLIFULib.notifications import notify
 from OpenLIFULib.phantom_simulation import (
-    PhantomVolumeViews, planner_analysis_table, prepare_phantom_protocol, select_matching_phantom_target,
+    PhantomVolumeViews, field_preview_protocol, field_summary, field_window_options,
+    planner_analysis_table, prepare_phantom_protocol, select_matching_phantom_target,
 )
 
 # These imports are deferred at runtime using openlifu_lz,
@@ -159,6 +160,17 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         self.algorithm_input_widget = OpenLIFUAlgorithmInputWidget(algorithm_input_names, parent = self.ui.algorithmInputWidgetPlaceholder.parentWidget())
         replace_widget(self.ui.algorithmInputWidgetPlaceholder, self.algorithm_input_widget, self.ui)
 
+        self.fieldWindow = qt.QComboBox()
+        self.fieldWindow.setToolTip("Short previews include propagation time and keep the protocol "
+                                    "pulse for duty calculations. They do not simulate a full sequence.")
+        self.fieldWindowKey = None
+        self.fieldInfo = qt.QLabel()
+        self.fieldInfo.setWordWrap(True)
+        self.fieldInfo.setTextFormat(qt.Qt.PlainText)
+        layout = self.ui.permissionsWidget.layout()
+        layout.insertWidget(0, self.fieldWindow)
+        layout.insertWidget(1, self.fieldInfo)
+        self.algorithm_input_widget.inputs_dict["Protocol"].combo_box.connect("activated(int)", self.updateFieldWindow)
         # Initialize UI
         self.updateInputOptions()
         self.updateSolutionProgressBar()
@@ -281,9 +293,26 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         if defer_table_refresh(self.updateInputOptions):
             return
         self.algorithm_input_widget.update()
+        self.updateFieldWindow()
 
         # Determine whether solution can be computed based on the status of combo boxes
         self.checkCanComputeSolution()
+
+    def updateFieldWindow(self, *args):
+        session = get_openlifu_data_parameter_node().loaded_session
+        selected = self.algorithm_input_widget.inputs_dict["Protocol"].combo_box.currentData
+        protocol = selected.protocol if selected else None
+        options = field_window_options(session, protocol)
+        self.fieldWindow.setVisible(bool(options))
+        key = (session.get_session_id(), protocol.id, options) if options else None
+        if key == self.fieldWindowKey:
+            return
+        self.fieldWindowKey = key
+        self.fieldWindow.clear()
+        if options:
+            self.fieldWindow.addItem("Next simulation · protocol window", 0)
+            for n in options:
+                self.fieldWindow.addItem(f"Short field preview · {n} cycles per focus", n)
 
     def updateSolutionProgressBar(self):
         """Update the solution progress bar. 0% if there is no existing solution, 100% if there is an existing solution."""
@@ -295,6 +324,10 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
             self.ui.solutionProgressBar.value = 1
 
     def updateRenderPNPCheckBox(self):
+        loaded = get_openlifu_data_parameter_node().loaded_solution
+        multi = loaded is not None and loaded.is_multi_focus()
+        self.fieldInfo.setVisible(multi)
+        self.fieldInfo.setText(field_summary(loaded.solution.solution) if multi else "")
         if get_openlifu_data_parameter_node().loaded_solution is None:
             self.ui.renderPNPCheckBox.enabled = False
             self.ui.renderPNPCheckBox.checked = False
@@ -414,6 +447,10 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     @display_errors
     def onComputeSolutionClicked(self, checked:bool):
         activeData = self.algorithm_input_widget.get_current_data()
+        cycles = self.fieldWindow.currentData or None
+        if cycles and cycles not in field_window_options(
+                get_openlifu_data_parameter_node().loaded_session, activeData["Protocol"].protocol):
+            raise ValueError("The selected field preview no longer matches the session.")
 
         if not check_and_install_kwave_binaries():
             raise RuntimeError("Cannot find kwave binaries required to compute sonication solutions.")
@@ -427,7 +464,7 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
                 self.ui.solutionProgressBar.maximum = 0
                 slicer.app.processEvents()
                 self.logic.computeSolution(activeData["Volume"], activeData["Target"],
-                                           activeData["Transducer"], activeData["Protocol"])
+                                           activeData["Transducer"], activeData["Protocol"], preview_cycles=cycles)
             finally:
                 self.updateSolutionProgressBar()
 
@@ -698,17 +735,18 @@ def compute_solution_openlifu(
         protocol: "openlifu.Protocol",
         transducer:SlicerOpenLIFUTransducer,
         target_node:vtkMRMLMarkupsFiducialNode,
-        volume_node:vtkMRMLScalarVolumeNode
+        volume_node:vtkMRMLScalarVolumeNode,
+        preview_cycles=None
     ) -> "Tuple[openlifu.Solution, xarray.DataArray, xarray.DataArray, openlifu.plan.SolutionAnalysis]":
     """Run openlifu beamforming and k-wave simulation
 
     Returns:
         solution: the generated openlifu Solution
         pnp_aggregated: Peak negative pressure volume, a simulation output. This is max-aggregated over all focus points.
-        intensity_aggregated: Time-averaged intensity, a simulation output. This is mean-aggregated over all focus points.
-            Note: It should be weighted by the number of times each focus point is focused on, but this functionality is not yet represented by openlifu.
+        intensity_aggregated: Pulse intensity averaged across foci, before sequence duty weighting.
     """
     session = get_openlifu_data_parameter_node().loaded_session
+    protocol = field_preview_protocol(session, protocol, preview_cycles)
     array = transducer.transducer.transducer
     target = fiducial_to_openlifu_point_in_transducer_coords(target_node, transducer, name='sonication target')
     if session is not None and session.session.session.attrs.get("phantom") is True:
@@ -756,7 +794,7 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
             inputVolume: vtkMRMLScalarVolumeNode,
             inputTarget: vtkMRMLMarkupsFiducialNode,
             inputTransducer : SlicerOpenLIFUTransducer,
-            inputProtocol: SlicerOpenLIFUProtocol) -> Tuple[SlicerOpenLIFUSolution, SlicerOpenLIFUSolutionAnalysis]:
+            inputProtocol: SlicerOpenLIFUProtocol, preview_cycles=None) -> Tuple[SlicerOpenLIFUSolution, SlicerOpenLIFUSolutionAnalysis]:
         """Compute solution for the given volume, target, transducer, and protocol, setting the solution as the active solution.
         Note that setting the solution will trigger a write of the solution to the databse if there is an active session.
         """
@@ -765,6 +803,7 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
             inputTransducer,
             inputTarget,
             inputVolume,
+            preview_cycles=preview_cycles,
         )
         solution = SlicerOpenLIFUSolution.initialize_from_openlifu_data(
             solution = solution_openlifu,
