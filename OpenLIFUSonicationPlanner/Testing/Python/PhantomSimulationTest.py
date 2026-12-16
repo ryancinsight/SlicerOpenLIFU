@@ -29,20 +29,35 @@ class FieldWindowTest(unittest.TestCase):
             short = field_preview_protocol(session, protocol, 32)
         self.assertEqual(short.sim_setup.options["preview_cycles"], 32)
         self.assertEqual(short.pulse, protocol.pulse)
-        with self.assertRaisesRegex(ValueError, "multi-focus phantom"):
+        with self.assertRaisesRegex(ValueError, "phantom session"):
             field_preview_protocol(None, short, None)
-        with self.assertRaisesRegex(ValueError, "multi-focus phantom"):
+        with self.assertRaisesRegex(ValueError, "phantom session"):
             field_preview_protocol(None, protocol, 16)
         single = replace(short, focal_pattern=Protocol().focal_pattern)
-        with self.assertRaisesRegex(ValueError, "multi-focus phantom"):
+        with self.assertRaisesRegex(ValueError, "phantom session"):
             field_preview_protocol(session, single, None)
-        with self.assertRaisesRegex(ValueError, "multi-focus phantom"):
+        with self.assertRaisesRegex(ValueError, "phantom session"):
             field_preview_protocol(session, single, 16)
         self.assertNotIn("preview_cycles", protocol.sim_setup.options)
         protocol.pulse.duration = 30 / protocol.pulse.frequency
         self.assertEqual(field_window_options(session, protocol), (16,))
         with self.assertRaises(ValueError):
             field_preview_protocol(session, protocol, 32)
+
+    def test_sequential_wheel_summary_uses_loaded_order(self):
+        solution = SimpleNamespace(simulation_result=None, sequence=SimpleNamespace(pulse_count=10),
+                                   foci=Wheel().get_targets(Point(id="sample", position=[0, 0, 40])))
+        summary = field_summary(solution)
+        self.assertIn("one focus per pulse", summary)
+        self.assertIn("(Center → 0° → 90° → 180° → 270°) × 2", summary)
+        self.assertIn("maximum peak", summary)
+        self.assertIn("pulse-weighted mean", summary)
+        solution.foci = Wheel(center=False).get_targets(Point(position=[0, 0, 40]))
+        self.assertIn("(0° → 90° → 180° → 270°) × 2 → 0° → 90°", field_summary(solution))
+        solution.sequence.pulse_count = 2
+        self.assertNotIn("180°", field_summary(solution))
+        solution.foci = [SimpleNamespace(), SimpleNamespace()]
+        self.assertIn("1 → 2", field_summary(solution))
 
     def test_loaded_window_not_next_selection(self):
         import xarray as xr

@@ -139,7 +139,7 @@ def field_preview_protocol(session, protocol, cycles):
     if cycles is None:
         return protocol
     if type(cycles) is not int or cycles not in field_window_options(session, protocol):
-        raise ValueError("Short previews require a multi-focus phantom session and a longer protocol pulse.")
+        raise ValueError("Short previews require a phantom session with several focus positions and a longer protocol pulse.")
     from inspect import signature
     from openlifu.sim import run_simulation
     if "preview_cycles" not in signature(run_simulation).parameters:
@@ -148,14 +148,44 @@ def field_preview_protocol(session, protocol, cycles):
     return replace(protocol, sim_setup=replace(protocol.sim_setup, options=options))
 
 
+def sequence_summary(solution):
+    """Explain the round-robin weighting used for these independent focus fields."""
+    foci = getattr(solution, "foci", None)
+    count = getattr(getattr(solution, "sequence", None), "pulse_count", None)
+    if not foci or len(foci) < 2 or not count or count < 1:
+        return "Separate focus fields · simulation only. Pulse order unavailable."
+
+    # Only display Wheel labels when they come from the saved focus IDs. Older
+    # records can lack these labels, so keep the saved order and use indices.
+    labels = []
+    for index, focus in enumerate(foci):
+        suffix = str(getattr(focus, "id", "")).rsplit("_", 1)[-1]
+        if suffix == "center" or suffix.endswith(" (Center)"):
+            labels.append("Center")
+        elif suffix.endswith("deg") and suffix[:-3].isdigit():
+            labels.append(suffix[:-3] + "°")
+        else:
+            labels.append(str(index + 1))
+    # Bound the display even when the pulse count is very large.
+    passes, extra = divmod(count, len(foci))
+    order = " → ".join(labels[:min(count, len(foci))])
+    if passes > 1:
+        order = f"({order}) × {passes}"
+    if passes and extra:
+        order += " → " + " → ".join(labels[:extra])
+    return (f"Sequential model · one focus per pulse · {count} pulses per train\n"
+            f"Modeled order   {order}")
+
+
 def field_summary(solution):
     """Describe the loaded result, independently of the window selected for the next run."""
     ds = solution.simulation_result
-    text = ["Multi-focus simulation only. The pressure view shows the largest peak negative pressure "
-            "at each voxel across foci. The table reports mean widths across individual foci."]
+    text = [sequence_summary(solution),
+            "Pressure view · maximum peak across separate positions at each voxel. "
+            "Intensity · pulse-weighted mean. Widths · mean across individual foci."]
     if ds is not None and {"partial_field", "source_cycles", "requested_cycles"} <= set(ds):
         kind = "Short field preview" if bool(ds.partial_field.any()) else "Full source window"
-        text.append(f"{kind} · {float(ds.source_cycles.min()):.2f} cycles minimum per focus "
+        text.append(f"{kind} · {float(ds.source_cycles.min()):.2f} carrier cycles minimum per focus "
                     f"of {float(ds.requested_cycles.max()):g} requested. Independent bursts.")
     else:
         text.append("Legacy result · source window unknown.")

@@ -81,5 +81,5 @@ class SlicerOpenLIFUSolution:
 
     def toggle_approval(self) -> None:
         if not self.is_approved() and self.is_multi_focus():
-            raise ValueError("Multi-focus solutions are simulation only and cannot be approved for delivery.")
+            raise ValueError("Sequences with different focus positions are simulation only and cannot be approved for delivery.")
         self.solution.solution.approved = not self.solution.solution.approved
