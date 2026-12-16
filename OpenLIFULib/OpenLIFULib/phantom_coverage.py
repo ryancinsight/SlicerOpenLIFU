@@ -9,6 +9,7 @@ import vtk
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
 from OpenLIFULib.ear_review import EarReview
 from OpenLIFULib.placement_session import PLACEMENT
+from OpenLIFULib.pressure_envelope import REFERENCE, pressure_limits
 from OpenLIFULib.ear_screen import NoPassingPose, SHAPES, session_screen
 from OpenLIFULib.overlay_preview import is_phantom
 from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose, propose_reference, target_keys
@@ -61,7 +62,9 @@ def summary(limits, xyz, foci):
     else:
         complete = (limits.margins(foci) >= 0).all(axis=1)
         text += f"   ·   {complete.sum()}/{len(xyz)} full patterns"
-    text += f"\n{len(xyz) - count} outside   ·   Worst centre margin {margins.min():+.2f} mm"
+    unit = getattr(limits, "unit", "mm")
+    minimum = f"{margins.min():+.3f}" if unit == "MPa" else f"{margins.min():+.2f}"
+    text += f"\n{len(xyz) - count} outside   ·   Worst centre margin {minimum} {unit}"
     return text, inside
 
 
@@ -82,8 +85,21 @@ class CoveragePanel:
         self.box.hide()
         self.layout = qt.QVBoxLayout(self.box)
         self.note = self.label()
-        row = qt.QHBoxLayout()
-        self.layout.addLayout(row)
+        self.pressure = qt.QDoubleSpinBox()
+        self.pressure.setRange(.01, 2.)
+        self.pressure.setDecimals(2)
+        self.pressure.setSingleStep(.05)
+        self.pressure.setValue(.8)
+        self.pressure.setPrefix("Water contour   ")
+        self.pressure.setSuffix(" MPa")
+        self.pressure.setKeyboardTracking(False)
+        self.pressure.valueChanged.connect(controller.change_pressure)
+        self.pressure.hide()
+        self.layout.addWidget(self.pressure)
+        self.geometry = qt.QWidget()
+        row = qt.QHBoxLayout(self.geometry)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.layout.addWidget(self.geometry)
         self.spins = []
         for name, value in zip(("Radius", "Min Z", "Max Z"), (20, 30, 110)):
             row.addWidget(qt.QLabel(name))
@@ -152,6 +168,8 @@ class PhantomCoverage:
         self.required = {}
         self.active = False
         self.positioning = False
+        self.water = False
+        self.water_limits = None
         self.in_localization = False
         self.display = SteeringDisplay(self.panels, self.schedule)
         for panel in self.panels:
@@ -239,7 +257,20 @@ class PhantomCoverage:
             ui.virtualfitButton.setToolTip(self.find.toolTip)
         elif ui.virtualfitButton.toolTip == self.find.toolTip:
             ui.virtualfitButton.setToolTip("Replace any existing virtual fit results for the selected target.")
-        self.panels[0].box.setVisible(group)
+        self.panels[0].box.setVisible(group or self.water)
+
+    def change_pressure(self, value):
+        for panel in self.panels:
+            previous = panel.pressure.blockSignals(True)
+            panel.pressure.setValue(value)
+            panel.pressure.blockSignals(previous)
+        self.water_limits = None
+        if self.water and (self.proposal or self.rejected.review):
+            self.discard()
+            self.use.setEnabled(False)
+            self.use.hide()
+            self.message = "Pressure contour changed. Find a placement again."
+        self.schedule()
 
     def edit(self, source):
         defaults = Envelope()
@@ -271,7 +302,26 @@ class PhantomCoverage:
         self.refresh()
 
     def limits(self):
+        if self.water:
+            session = get_openlifu_data_parameter_node().loaded_session
+            if not session or session.volume_node != self.volume:
+                raise ValueError("Reopen the registered phantom.")
+            current = self.response(session, self.panels[0].pressure.value)
+            if self.water_limits != current:
+                self.water_limits = current
+            return self.water_limits
         return Envelope(*(s.value for s in self.panels[0].spins))
+
+    @staticmethod
+    def response(session, threshold):
+        with BusyCursor():
+            result = pressure_limits(session.get_transducer().transducer.transducer,
+                                     session.get_protocol().protocol, threshold)
+        saved = session.session.session.attrs.get(PLACEMENT, {})
+        if "response_id" in saved and (saved["response_id"] != result.key
+                                       or saved.get("model_reference_V") != REFERENCE):
+            raise ValueError("The saved response differs from this model. Recheck from the source.")
+        return result
 
     def schedule(self, *args):
         self.timer.start(80)
@@ -304,6 +354,8 @@ class PhantomCoverage:
         self.proposal = None
         self.message = ""
         self.volume = None
+        self.water = False
+        self.water_limits = None
         self.sync_scope(None)
         for panel in self.panels:
             panel.box.hide()
@@ -472,6 +524,7 @@ class PhantomCoverage:
         self.find.setEnabled(bool(len(points)))
         review = self.rejected.review
         if ((self.proposal and not self.proposal.matches(session, points))
+                or (self.water and self.proposal and self.proposal.limits != limits)
                 or (self.proposal and self.proposal.reference
                     and (self.proposal.target_keys != target_keys(nodes) or self.proposal.limits != limits))
                 or (review and not review.matches(session, points, limits))):
@@ -539,6 +592,8 @@ class PhantomCoverage:
             lines.append("Adding keeps existing fits. Approval applies only to the reference target.")
             if reference:
                 lines.append("The all-target search is still blocked. Coverage below is steering only.")
+            elif self.water:
+                lines.append("Only the indicated water contour is used to count in-range foci.")
             elif len(self.proposal.choices) == 1:
                 lines.append("No full-pattern minimum available for these candidates and pattern.")
             elif self.proposal.selected == 0:
@@ -565,13 +620,21 @@ class PhantomCoverage:
                 lines.append(planned_reference.ear_report)
             elif screen is not None and not (key == "Proposal" and reference):
                 lines.append(screen.describe(pose))
-            if foci is not None and not (key == "Proposal" and reference):
+            if not self.water and foci is not None and not (key == "Proposal" and reference):
                 bounds = PatternBounds.from_foci(foci)
                 self.required[key] = bounds.preview_limits()
                 lines.append(bounds_text(bounds, len(points) * foci.shape[1]))
         if "Proposal" in inside:
-            if not inside["Proposal"].any():
-                lines.append("No centres inside at this placement.")
+            ready = inside["Proposal"].any()
+            if self.water:
+                ready = False
+                if screen is not None:
+                    xyz = array_points(points, self.proposal.pose)
+                    complete = limits.wheel_min(xyz, screen.radius) >= limits.threshold
+                    ready = complete[reference.anchor] if reference else complete.any()
+            if not ready:
+                lines.append("No complete pattern available for handoff at this contour." if self.water
+                             else "No centres inside at this placement.")
             elif not nodes:
                 lines.append("Add the preview to Targets, then run auto-fitting again for all targets.")
             elif list(get_transducer_tracking_result_nodes_in_scene(session_id=session.get_session_id())):
@@ -584,7 +647,7 @@ class PhantomCoverage:
             lines.append(difference_text(poses["Planned"][1], poses["Localized"][1]))
         if self.rejected.review:
             self.rejected.draw(nodes, self.active and self.group_fit and not self.in_localization)
-        if self.active and (self.group_fit or self.in_localization):
+        if self.active and (self.group_fit or self.in_localization or self.water):
             self.display.draw(poses, points, nodes, limits)
         elif self.active:
             self.display.clear()
@@ -607,7 +670,20 @@ class PhantomCoverage:
             self.volume = session.volume_node
             saved = session.session.session.attrs.get(PLACEMENT)
             self.edit(None)
-            if isinstance(saved, dict):
+            source = session.session.session
+            self.water = (getattr(source, "transducer_id", None) == "openlifu_2x155"
+                          and "review_ct_id" in source.attrs)
+            for panel in self.panels:
+                panel.geometry.setVisible(not self.water)
+                panel.pressure.setVisible(self.water)
+                if self.water:
+                    panel.note.setText(f"2×155 kHz · modeled in water at fixed {REFERENCE:g} V. "
+                                       "1 mm grid, depth 12–100 mm. Uncalibrated. No skull propagation.")
+                    panel.status.setToolTip("Pressure margin at the commanded centre, in MPa. "
+                                            "Out-of-grid points are excluded. No protocol changes.")
+            if self.water:
+                self.change_pressure((saved or {}).get("pressure_MPa", .8))
+            elif isinstance(saved, dict):
                 try:
                     limits = Envelope(*(float(saved[k]) for k in ("radius_mm", "near_mm", "far_mm")))
                     if max(limits.radius, limits.far) <= 500:
@@ -633,7 +709,7 @@ class PhantomCoverage:
                     for image in self.planning.overlay_preview.viewer.overlay_nodes:
                         self.watch(image, image.ImageDataModifiedEvent, image.TransformModifiedEvent,
                                    vtk.vtkCommand.ModifiedEvent)
-                self.ears.refresh(session, self.active and (self.group_fit or self.in_localization or self.positioning))
+                self.ears.refresh(session, self.active and (self.group_fit or self.in_localization or self.positioning or self.water))
                 text = "Positioning on the skin." if self.positioning else self.report(session)
             except (ValueError, RuntimeError) as exc:
                 self.display.clear()
@@ -655,4 +731,4 @@ class PhantomCoverage:
             key = self.display.key
             panel.preview_limits.setVisible(self.required.get(key) is not None)
             panel.preview_limits.setText(f"Preview required limits for {key}")
-            panel.box.setVisible(panel is self.panels[1] or self.group_fit)
+            panel.box.setVisible(panel is self.panels[1] or self.group_fit or self.water)

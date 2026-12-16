@@ -122,6 +122,22 @@ class PhantomCoverageTest(unittest.TestCase):
         self.assertTrue(c.scope_row.isHidden())
         self.assertFalse(ui.virtualFitResultsOptions.isHidden())
 
+    def test_single_water_controls_and_pressure_change_clear_proposals(self):
+        c = self.controller
+        self.display()
+        c.water = True
+        c.mode = "single"
+        c.sync_scope(self.session)
+        self.assertFalse(self.a.box.isHidden())
+        c.proposal = Obj(reference=None)
+        c.use.setEnabled(True)
+        c.use.show()
+        self.b.pressure.setValue(.4)
+        self.assertAlmostEqual(self.a.pressure.value, .4)
+        self.assertIsNone(c.proposal)
+        self.assertTrue(c.use.isHidden())
+        self.assertFalse(c.use.enabled)
+
     def test_scope_removes_models_except_in_localization(self):
         c = self.controller
         c.set_active(True)

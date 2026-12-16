@@ -29,6 +29,7 @@ class PlacementToolTest(unittest.TestCase):
         t.body.SetInputConnection(self.cube.GetOutputPort())
         t.models = {name: MagicMock() for name in ("Array", "Inside", "Outside", "Envelope", "Spots")}
         t.pose = None
+        t.water = False
         t.screen = Obj(radius=1.)
         t.options = Obj(steering_limits=[[-30, 30], [-30, 30], [-50, 50]],
                         transducer_steering_center_distance=60, units="mm")
@@ -71,6 +72,31 @@ class PlacementToolTest(unittest.TestCase):
         self.assertIsNone(t.pose)
         self.assertFalse(t.save.enabled)
         t.models["Envelope"].GetDisplayNode().SetVisibility.assert_called_with(False)
+
+    def test_pressure_contour_controls_filter_and_mesh_together(self):
+        from OpenLIFULib.pressure_envelope import PressureEnvelope
+        t = self.tool
+        t.water = True
+        t.pressure = Obj(value=.8)
+        t.options.steering_limits = [[-50, 50], [-50, 50], [-60, 40]]
+        box = ((-50, 50), (-50, 50), (0, 100))
+        x, y, z = np.ogrid[-50:51, -50:51, 12:101]
+        p = np.maximum(0., 1.-.02*abs(x)-.01*abs(y)-.01*abs(z-60)).astype(np.float32)
+        t.water_limits = PressureEnvelope("test", .8, box, 4, p)
+        t.changed(np.eye(4))
+        t.draw()
+        t.check_housing()
+        self.assertTrue(t.save.enabled)
+        self.assertIn("0.4 MPa", t.readout.setText.call_args.args[0])
+        first = t.models["Envelope"].SetAndObservePolyData.call_args.args[0].GetBounds()
+        t.pressure.value = .4
+        t.schedule()
+        self.assertFalse(t.save.enabled)
+        t.draw()
+        second = t.models["Envelope"].SetAndObservePolyData.call_args.args[0].GetBounds()
+        self.assertGreater(second[1], first[1])
+        self.assertIn("100.0%", t.readout.setText.call_args.args[0])
+        self.assertEqual(t.limits().metadata()["pressure_MPa"], .4)
 
     def test_changed_source_or_mask_blocks_writes(self):
         t = self.tool
