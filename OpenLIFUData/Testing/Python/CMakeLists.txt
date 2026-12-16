@@ -1,1 +1,2 @@
 slicer_add_python_unittest(SCRIPT RegisteredOverlayTest.py)
+slicer_add_python_unittest(SCRIPT VolumeThresholdTest.py)

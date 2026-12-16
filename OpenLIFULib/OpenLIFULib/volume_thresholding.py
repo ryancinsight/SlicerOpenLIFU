@@ -30,6 +30,10 @@ def threshold_volume_by_foreground_mask(volume_node:vtkMRMLScalarVolumeNode) -> 
     Returns foreground mask. The array is in correspondence with what you'd get from slicer.util.arrayFromVolume on the volume node.
     """
     volume_array = slicer.util.arrayFromVolume(volume_node)
+    from OpenLIFULib.session_load_cache import foreground_mask as cached_foreground_mask
+    foreground_mask = cached_foreground_mask(volume_array, openlifu_lz().seg.skinseg)
+    if not isinstance(foreground_mask, np.ndarray) or foreground_mask.dtype != np.bool_ or foreground_mask.shape != volume_array.shape:
+        raise ValueError("Expected a boolean foreground mask matching the volume dimensions.")
     volume_array_min = volume_array.min()
 
     background_value = volume_array_min - 1
@@ -37,8 +41,6 @@ def threshold_volume_by_foreground_mask(volume_node:vtkMRMLScalarVolumeNode) -> 
         logging.info("Casting volume to float for the sake of `threshold_volume_by_foreground_mask`.")
         cast_volume_to_float(volume_node)
 
-    from OpenLIFULib.session_load_cache import foreground_mask as cached_foreground_mask
-    foreground_mask = cached_foreground_mask(volume_array, openlifu_lz().seg.skinseg)
     slicer.util.arrayFromVolume(volume_node)[~foreground_mask] = background_value
     volume_node.GetDisplayNode().SetThreshold(volume_array_min,volume_array.max())
     volume_node.GetDisplayNode().SetApplyThreshold(1)
@@ -51,7 +53,15 @@ def load_volume_and_threshold_background(volume_filepath) -> Tuple[vtkMRMLScalar
     Returns the loaded volume node, as well as the foreground mask array. 
     The foreground mask array is in correspondence with what you'd get from slicer.util.arrayFromVolume on the volume node.
     """
-    volume_node = slicer.util.loadVolume(volume_filepath)
-    with BusyCursor():
-        foreground_mask = threshold_volume_by_foreground_mask(volume_node)
+    # Leave the current selection alone until the new volume is ready.
+    volume_node = slicer.util.loadVolume(volume_filepath, properties={"show": False})
+    try:
+        with BusyCursor():
+            foreground_mask = threshold_volume_by_foreground_mask(volume_node)
+    except Exception:
+        slicer.mrmlScene.RemoveNode(volume_node)
+        raise
+    logic = slicer.app.applicationLogic()
+    logic.GetSelectionNode().SetReferenceActiveVolumeID(volume_node.GetID())
+    logic.PropagateVolumeSelection()
     return volume_node, foreground_mask
