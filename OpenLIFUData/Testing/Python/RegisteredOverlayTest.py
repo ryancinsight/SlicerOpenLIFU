@@ -52,6 +52,47 @@ class RegisteredOverlayTest(unittest.TestCase):
                 load_pair(records, lambda *_: None)
             self.assertEqual(before, slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLScalarVolumeNode"))
 
+    def test_partial_mr_ears(self):
+        from OpenLIFULib.registered_overlay import load_mr_ears, read_mr_ears
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            labels = np.zeros((28, 27, 26), dtype=np.uint8)
+            labels[17:24, 7:15, 0:8] = 1
+            labels[2:7, 8:18, 4:16] = 2
+            # Left has larger I. Bounds must include oblique voxel corners.
+            affine = np.array([[-.8, .6, 0, 12], [.6, .8, 0, -5], [0, 0, -2, -7], [0, 0, 0, 1.]])
+
+            def save(data, matrix=affine):
+                image = nib.Nifti1Image(data, matrix)
+                image.header.set_xyzt_units("mm")
+                nib.save(image, folder / "mr_ears.nii.gz")
+
+            save(labels)
+            mr = slicer.util.loadVolume(str(folder / "mr_ears.nii.gz"), properties={"show": False})
+            self.addCleanup(slicer.mrmlScene.RemoveNode, mr)
+            _, bounds = read_mr_ears(folder, mr)
+            np.testing.assert_allclose(bounds[0], [[-2.9, 10.1, -22], [7.5, 20.7, -6]], atol=1e-5)
+            node, ids = load_mr_ears(folder, mr)
+            self.addCleanup(slicer.mrmlScene.RemoveNode, node)
+            self.assertFalse(node.GetSaveWithScene())
+            self.assertEqual(len(ids), 2)
+            self.assertTrue(node.GetSegmentation().ContainsRepresentation("Closed surface"))
+            for code, sid in enumerate(ids, 1):
+                actual = slicer.util.arrayFromSegmentBinaryLabelmap(node, sid, mr)
+                np.testing.assert_array_equal(actual, labels.T == code)
+
+            before = slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLSegmentationNode")
+            moved = affine.copy()
+            moved[1, 3] += 1
+            for values, grid in ((labels, moved), (labels[::-1], affine),
+                                 (labels * 2, affine), ((labels == 2).astype(np.uint8) * 2, affine)):
+                save(values, grid)
+                with self.assertRaises(ValueError):
+                    load_mr_ears(folder, mr)
+            self.assertEqual(before, slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLSegmentationNode"))
+            np.testing.assert_array_equal(slicer.util.arrayFromVolume(mr), labels.T)
+
     def test_draft_masks(self):
         from OpenLIFULib.registered_overlay import load_draft_segments
 
