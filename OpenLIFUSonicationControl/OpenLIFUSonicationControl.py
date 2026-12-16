@@ -1,6 +1,7 @@
 # Standard library imports
 import asyncio
 import logging
+import os
 import re
 import threading
 from datetime import datetime
@@ -685,6 +686,12 @@ class LIFUQtSignals(qt.QObject):
 
 class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
 
+    @staticmethod
+    def _initial_interface():
+        # The isolated Dev launcher can start offline without editing installed scripts.
+        test_mode = os.environ.get("OPENLIFU_DEV_START_IN_TEST_MODE") == "1"
+        return openlifu_lz().io.LIFUInterface(
+            run_async=True, TX_test_mode=test_mode, HV_test_mode=test_mode)
 
     def _pumpMonitoringLoop(self):
         if self._monitor_loop.is_running():
@@ -757,7 +764,7 @@ class OpenLIFUSonicationControlLogic(ScriptedLoadableModuleLogic):
         self.qt_signals.deviceDisconnected.connect(self._dispatch_device_disconnected)
         self.qt_signals.dataReceived.connect(self._dispatch_data_received)
 
-        self.cur_lifu_interface = openlifu_lz().io.LIFUInterface(run_async=True, TX_test_mode=False, HV_test_mode=False)
+        self.cur_lifu_interface = self._initial_interface()
 
         # Connect signals before starting the monitor thread to avoid missing early events
         self.cur_lifu_interface.signal_connect.connect(self.on_lifu_device_connected)

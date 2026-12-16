@@ -1,7 +1,8 @@
 """Run in the Dev Slicer Python console with no equipment connected."""
+import os
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from OpenLIFUSonicationControl import OpenLIFUSonicationControlLogic
 
@@ -20,6 +21,18 @@ class FakeLogic(OpenLIFUSonicationControlLogic):
 
 
 class ShutdownTest(unittest.TestCase):
+    def test_dev_startup_simulation_is_opt_in(self):
+        for value, expected in (("1", True), ("0", False), (None, False)):
+            with self.subTest(value=value), patch.dict(os.environ), \
+                    patch("OpenLIFUSonicationControl.openlifu_lz") as library:
+                if value is None:
+                    os.environ.pop("OPENLIFU_DEV_START_IN_TEST_MODE", None)
+                else:
+                    os.environ["OPENLIFU_DEV_START_IN_TEST_MODE"] = value
+                OpenLIFUSonicationControlLogic._initial_interface()
+                library.return_value.io.LIFUInterface.assert_called_once_with(
+                    run_async=True, TX_test_mode=expected, HV_test_mode=expected)
+
     def test_late_callbacks(self):
         logic = FakeLogic()
         logic.on_lifu_data_received("test", "before")
