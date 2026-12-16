@@ -7,7 +7,59 @@ from openlifu import Point, Protocol
 from openlifu.bf.focal_patterns import Wheel
 from openlifu.sim import SimSetup
 
-from OpenLIFULib.phantom_simulation import prepare_phantom_protocol
+from OpenLIFULib.phantom_simulation import prepare_phantom_protocol, select_matching_phantom_target
+
+
+class PhantomHandoffTest(unittest.TestCase):
+    def setUp(self):
+        self.attrs = {"phantom": True}
+        self.fit_attrs = {"isVirtualFitResult": "1", "VF:sessionID": "example", "VF:targetID": "middle"}
+        self.fit = SimpleNamespace(GetAttribute=self.fit_attrs.get, GetParentTransformNode=lambda: None)
+        transform = SimpleNamespace(GetAttribute=lambda key: "vf", GetParentTransformNode=lambda: None,
+                                    GetScene=lambda: SimpleNamespace(GetNodeByID=lambda key: self.fit))
+        self.array = SimpleNamespace(transform_node=transform, is_matching_transform=lambda fit: fit is self.fit)
+        self.targets = [SimpleNamespace(GetName=lambda name=name: name) for name in ("first", "middle")]
+        self.session = SimpleNamespace(session=SimpleNamespace(session=SimpleNamespace(attrs=self.attrs)),
+                                       transducer_is_valid=lambda: True, get_transducer=lambda: self.array,
+                                       get_session_id=lambda: "example",
+                                       target_nodes=self.targets.copy())
+        self.params = SimpleNamespace(loaded_session=self.session, loaded_solution=None)
+        self.selected = []
+        self.combo = SimpleNamespace(itemData=self.targets.__getitem__, count=2, setCurrentIndex=self.selected.append)
+
+    def test_new_fit_selects_anchor_once_and_preserves_manual_change(self):
+        seen = select_matching_phantom_target(self.params, self.combo, None)
+        self.assertEqual(self.selected, [1])
+        self.combo.setCurrentIndex(0)
+        self.assertEqual(select_matching_phantom_target(self.params, self.combo, seen), seen)
+        self.assertEqual(self.selected, [1, 0])
+
+    def test_unloaded_array_and_missing_transform_leave_selection_unchanged(self):
+        self.session.transducer_is_valid = lambda: False
+        self.session.get_transducer = lambda: self.fail("Attempted to fetch an unloaded array")
+        select_matching_phantom_target(self.params, self.combo, None)
+        self.session.transducer_is_valid = lambda: True
+        self.session.get_transducer = lambda: self.array
+        self.array.transform_node = None
+        select_matching_phantom_target(self.params, self.combo, None)
+        self.assertEqual(self.selected, [])
+
+    def test_inactive_stale_or_ambiguous_fit_does_not_change_selection(self):
+        self.attrs["phantom"] = "true"
+        select_matching_phantom_target(self.params, self.combo, None)
+        self.attrs["phantom"] = True
+        self.params.loaded_solution = object()
+        select_matching_phantom_target(self.params, self.combo, None)
+        self.params.loaded_solution = None
+        self.fit_attrs["VF:sessionID"] = "other"
+        select_matching_phantom_target(self.params, self.combo, None)
+        self.fit_attrs["VF:sessionID"] = "example"
+        self.array.is_matching_transform = lambda fit: False
+        select_matching_phantom_target(self.params, self.combo, None)
+        self.array.is_matching_transform = lambda fit: True
+        self.targets[0] = self.targets[1]
+        select_matching_phantom_target(self.params, self.combo, None)
+        self.assertEqual(self.selected, [])
 
 
 class PhantomSimulationTest(unittest.TestCase):
