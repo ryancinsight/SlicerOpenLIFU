@@ -1,6 +1,8 @@
 """Validate the phantom model domain before resampling a volume or starting k-Wave."""
 from dataclasses import replace
 import math
+import os
+import subprocess
 
 import numpy as np
 
@@ -121,6 +123,49 @@ def select_matching_phantom_target(params, combo, previous):
         return None
     combo.setCurrentIndex(matches[0])
     return fit, target
+
+
+def default_solver_mode(session):
+    if session is not None and session.session.session.attrs.get("phantom") is True:
+        return "auto"
+    return "protocol"
+
+
+def cuda_unavailable_reason():
+    """Probe the same k-Wave binary used for simulation once per automatic run."""
+    if os.environ.get("KWAVE_FORCE_CPU") == "1":
+        return "KWAVE_FORCE_CPU is set"
+    from openlifu.util.checkgpu import gpu_available
+    if not gpu_available():
+        return "no NVIDIA device detected"
+
+    from kwave.options.simulation_execution_options import SimulationExecutionOptions
+    path = SimulationExecutionOptions(is_gpu_simulation=True).binary_path
+    if not path.is_file():
+        return "CUDA solver missing"
+    try:
+        subprocess.run([str(path), "--version"], check=True, capture_output=True, timeout=15,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return "CUDA check timed out"
+    except (OSError, subprocess.CalledProcessError):
+        return "CUDA solver could not start"
+    return None
+
+
+def solver_protocol(protocol, mode):
+    """Resolve the backend before any focus runs, keeping the saved options intact."""
+    if mode == "protocol":
+        return protocol, None
+    if mode not in ("auto", "cpu"):
+        raise ValueError("Unknown simulation solver selection.")
+    reason = cuda_unavailable_reason() if mode == "auto" else None
+    gpu = mode == "auto" and reason is None
+    label = "CUDA" if gpu else "CPU (OMP)"
+    if reason:
+        label += f" · {reason}"
+    setup = protocol.sim_setup
+    return replace(protocol, sim_setup=replace(setup, options=dict(setup.options, gpu=gpu))), label
 
 
 def field_window_options(session, protocol):

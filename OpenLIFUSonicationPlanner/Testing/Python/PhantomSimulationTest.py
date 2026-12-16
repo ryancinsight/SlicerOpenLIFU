@@ -1,5 +1,8 @@
 from dataclasses import replace
+import os
+import subprocess
 from types import SimpleNamespace
+from unittest.mock import patch
 import unittest
 
 import numpy as np
@@ -8,8 +11,73 @@ from openlifu.bf.focal_patterns import Wheel
 from openlifu.sim import SimSetup
 
 from OpenLIFULib.phantom_simulation import (
-    field_preview_protocol, field_summary, field_window_options, prepare_phantom_protocol, select_matching_phantom_target,
+    default_solver_mode, field_preview_protocol, field_summary, field_window_options,
+    prepare_phantom_protocol, select_matching_phantom_target, solver_protocol,
 )
+
+
+class SolverSelectionTest(unittest.TestCase):
+    def test_default_only_overrides_phantom(self):
+        session = SimpleNamespace(session=SimpleNamespace(session=SimpleNamespace(attrs={})))
+        self.assertEqual(default_solver_mode(None), "protocol")
+        self.assertEqual(default_solver_mode(session), "protocol")
+        session.session.session.attrs["phantom"] = True
+        self.assertEqual(default_solver_mode(session), "auto")
+
+    @patch.dict(os.environ, KWAVE_FORCE_CPU="0")
+    @patch("openlifu.util.checkgpu.gpu_available", return_value=True)
+    @patch("kwave.options.simulation_execution_options.SimulationExecutionOptions")
+    @patch("subprocess.run")
+    def test_auto_probes_once_and_preserves_preview(self, run, execution, available):
+        protocol = Protocol()
+        protocol.sim_setup.options = {"gpu": False, "preview_cycles": 32}
+        path = execution.return_value.binary_path
+        path.is_file.return_value = True
+        selected, label = solver_protocol(protocol, "auto")
+        self.assertEqual(selected.sim_setup.options, {"gpu": True, "preview_cycles": 32})
+        self.assertEqual(protocol.sim_setup.options, {"gpu": False, "preview_cycles": 32})
+        self.assertEqual(label, "CUDA")
+        execution.assert_called_once_with(is_gpu_simulation=True)
+        available.assert_called_once_with()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], [str(path), "--version"])
+        self.assertTrue(run.call_args.kwargs["check"])
+
+        for error in (subprocess.TimeoutExpired("cuda", 15), OSError(), subprocess.CalledProcessError(1, "cuda")):
+            with self.subTest(error=error):
+                run.side_effect = error
+                selected, label = solver_protocol(protocol, "auto")
+                self.assertFalse(selected.sim_setup.options["gpu"])
+                self.assertIn("CPU (OMP)", label)
+        path.is_file.return_value = False
+        run.reset_mock()
+        selected, label = solver_protocol(protocol, "auto")
+        self.assertFalse(selected.sim_setup.options["gpu"])
+        self.assertIn("missing", label)
+        run.assert_not_called()
+
+    @patch.dict(os.environ, KWAVE_FORCE_CPU="0")
+    @patch("openlifu.util.checkgpu.gpu_available", return_value=False)
+    def test_no_gpu_and_manual_modes(self, available):
+        protocol = Protocol()
+        protocol.sim_setup.options = {"gpu": True}
+        source, label = solver_protocol(protocol, "protocol")
+        self.assertIs(source, protocol)
+        self.assertIsNone(label)
+        cpu, label = solver_protocol(protocol, "cpu")
+        self.assertFalse(cpu.sim_setup.options["gpu"])
+        self.assertEqual(label, "CPU (OMP)")
+        with patch.dict(os.environ, KWAVE_FORCE_CPU="1"):
+            forced, label = solver_protocol(protocol, "auto")
+            self.assertFalse(forced.sim_setup.options["gpu"])
+            self.assertIn("KWAVE_FORCE_CPU", label)
+        available.assert_not_called()
+        fallback, label = solver_protocol(protocol, "auto")
+        self.assertFalse(fallback.sim_setup.options["gpu"])
+        self.assertIn("no NVIDIA device", label)
+        self.assertTrue(protocol.sim_setup.options["gpu"])
+        with self.assertRaises(ValueError):
+            solver_protocol(protocol, "bad mode")
 
 
 class FieldWindowTest(unittest.TestCase):
@@ -21,7 +89,6 @@ class FieldWindowTest(unittest.TestCase):
         self.assertEqual(field_window_options(None, protocol), ())
         self.assertEqual(field_window_options(session, Protocol()), ())
         self.assertIs(field_preview_protocol(session, protocol, None), protocol)
-        from unittest.mock import patch
         with patch("openlifu.sim.run_simulation", lambda: None):
             with self.assertRaisesRegex(ValueError, "Dev Python"):
                 field_preview_protocol(session, protocol, 32)
