@@ -9,6 +9,12 @@ from OpenLIFULib.ellipsoid_display import ellipsoid_mesh, remove_spot_model
 from OpenLIFULib.steering_geometry import array_points
 
 
+def envelope_mesh(limits, pose):
+    if hasattr(limits, "placed_mesh"):
+        return limits.placed_mesh(pose)
+    return cylinder_mesh(limits, pose)
+
+
 def cylinder_mesh(limits, pose):
     """VTK cylinders are centred on local Y. Map Y to the positive array Z axis."""
     cylinder = vtk.vtkCylinderSource()
@@ -132,7 +138,7 @@ class SteeringDisplay:
             name = nodes[i].GetName() if nodes else f"Preview {i + 1}"
             radius = np.hypot(*xyz[i, :2])
             labels.append(f"{name}   ·   R {radius:.1f} mm   ·   Z {xyz[i, 2]:.1f} mm"
-                          f"   ·   margin {margins[i]:+.2f} mm")
+                          f"   ·   margin {margins[i]:+.3f} {getattr(limits, 'unit', 'mm')}")
         for panel in self.panels:
             panel.view.show()
             previous = panel.choice.blockSignals(True)
@@ -148,7 +154,7 @@ class SteeringDisplay:
             return
         if not self.envelope or not self.envelope.GetScene():
             self.envelope = make_model("Estimated phantom steering envelope", (0.0, 0.83, 1.0), 0.12)
-        self.envelope.SetAndObservePolyData(cylinder_mesh(limits, pose))
+        self.envelope.SetAndObservePolyData(envelope_mesh(limits, pose))
         if len(missed):
             if not self.outside or not self.outside.GetScene():
                 self.outside = make_model("Outside centre markers", (1., 0.34, 0.02), 0.95)

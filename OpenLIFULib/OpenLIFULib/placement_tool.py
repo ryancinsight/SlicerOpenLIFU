@@ -12,8 +12,9 @@ from OpenLIFULib.phantom_placement import _housing, source_key
 from OpenLIFULib.placement_region import PlacementRegion, Surface
 from OpenLIFULib.placement_session import PLACEMENT, REGIONS, save_placement
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
-from OpenLIFULib.steering_display import cylinder_mesh, make_model
-from OpenLIFULib.steering_geometry import Envelope
+from OpenLIFULib.steering_display import envelope_mesh, make_model
+from OpenLIFULib.steering_geometry import Envelope, array_points
+from OpenLIFULib.pressure_envelope import REFERENCE, pressure_limits
 from OpenLIFULib.surface_drag import SurfaceDrag, region_mesh
 from OpenLIFULib.user_account_mode_util import get_current_user, get_user_account_mode_state
 from OpenLIFULib.util import BusyCursor, get_cur_db
@@ -87,18 +88,27 @@ class PlacementTool:
         self.roll.valueChanged.connect(self.twist)
         _row(layout, "Roll", self.roll, self.roll_label)
         self.radius, self.near, self.far = _spin(20.), _spin(30., 0.), _spin(110.)
-        _row(layout, "Radius", self.radius, "Near", self.near, "Far", self.far)
+        self.geometry = qt.QWidget()
+        geometry = qt.QVBoxLayout(self.geometry)
+        geometry.setContentsMargins(0, 0, 0, 0)
+        _row(geometry, "Radius", self.radius, "Near", self.near, "Far", self.far)
+        layout.addWidget(self.geometry)
+        self.water_limits = None
+        self.pressure = _spin(.8, .01, 2., " MPa")
+        self.pressure.setPrefix("Water contour   ")
+        self.pressure.setSingleStep(.05)
+        self.pressure.valueChanged.connect(self.schedule)
+        self.pressure.setToolTip("Display and target filter only. Does not change the pulse or dose.")
+        layout.addWidget(self.pressure)
         self.widths = [_spin(d) for d in (8., 8., 11.25)]
         _row(layout, "Spot X", self.widths[0], "Y", self.widths[1], "Z", self.widths[2])
         self.overlap = _spin(60., 0., 99., "%")
         _row(layout, "Linear overlap", self.overlap)
         for spin in (self.radius, self.near, self.far, *self.widths, self.overlap):
             spin.valueChanged.connect(self.schedule)
-        help_text = qt.QLabel("Drag in 3D. Uncheck Drag on skin to rotate the view. Cyan shows estimated "
-                             "steering. Green and orange show the region inside and outside the full Wheel "
-                             "steering limits. RAS spot sizes and steering are estimates, unverified for 2×155 kHz.")
-        help_text.setWordWrap(True)
-        layout.addWidget(help_text)
+        self.help_text = qt.QLabel()
+        self.help_text.setWordWrap(True)
+        layout.addWidget(self.help_text)
         self.readout = qt.QLabel()
         self.readout.setWordWrap(True)
         layout.addWidget(self.readout)
@@ -178,6 +188,19 @@ class PlacementTool:
                 self.original_checks = [toggle.checked for toggle in self.viewer.session_checks]
                 self.volume = session.volume_node
                 self.db = get_cur_db()
+                self.water = self.coverage.water
+                self.geometry.setVisible(not self.water)
+                self.pressure.setVisible(self.water)
+                if self.water:
+                    self.pressure.setValue(self.coverage.panels[0].pressure.value)
+                    self.water_limits = self.coverage.response(session, self.pressure.value)
+                self.help_text.setText(
+                    "Drag in 3D. Uncheck Drag on skin to rotate the view. Green includes the full Wheel. "
+                    "Orange is outside. " + (
+                        f"Cyan shows nominal 2×155 kHz pressure in water at fixed {REFERENCE:g} V. "
+                        "Grid ±50 mm XY, 12–100 mm deep. Clipped at edges. No skull or calibration. "
+                        "The contour changes the preview and target filter only."
+                        if self.water else "Cyan shows the estimated steering cylinder."))
                 self.restore_settings(session.session.session.attrs.get(PLACEMENT))
                 self.overlay.clear()
                 self.coverage.discard()
@@ -239,9 +262,10 @@ class PlacementTool:
         if not settings:
             return
         self.choice.setCurrentIndex(REGIONS.index(settings["region"]))
-        self.radius.setValue(settings["radius_mm"])
-        self.near.setValue(settings["near_mm"])
-        self.far.setValue(settings["far_mm"])
+        if not self.water:
+            self.radius.setValue(settings["radius_mm"])
+            self.near.setValue(settings["near_mm"])
+            self.far.setValue(settings["far_mm"])
         for spin, value in zip(self.widths, settings["diameters_ras_mm"]):
             spin.setValue(value)
         self.overlap.setValue(settings["overlap_percent"])
@@ -318,6 +342,11 @@ class PlacementTool:
             self.paint.start(35)
 
     def limits(self):
+        if self.water:
+            if self.water_limits.threshold != self.pressure.value:
+                from dataclasses import replace
+                self.water_limits = replace(self.water_limits, threshold=self.pressure.value)
+            return self.water_limits
         return Envelope(self.radius.value, self.near.value, self.far.value)
 
     def draw(self):
@@ -331,9 +360,17 @@ class PlacementTool:
             array.GetDisplayNode().SetColor(.22, .51, 1.)
             array.GetDisplayNode().SetVisibility(True)
             limits = self.limits()
-            active = self.region.inside(self.pose, limits, self.options, self.screen.radius)
+            comparison = ""
+            if self.water:
+                xyz = array_points(self.region.points, self.pose)
+                weakest = limits.wheel_min(xyz, self.screen.radius)
+                active = weakest - limits.threshold > 1e-6
+                comparison = (f" Full Wheels at 0.8 MPa {(weakest-.8 > 1e-6).mean():.1%}"
+                              f" · 0.4 MPa {(weakest-.4 > 1e-6).mean():.1%}.")
+            else:
+                active = self.region.inside(self.pose, limits, self.options, self.screen.radius)
             envelope = self.models["Envelope"]
-            envelope.SetAndObservePolyData(cylinder_mesh(limits, self.pose))
+            envelope.SetAndObservePolyData(envelope_mesh(limits, self.pose))
             envelope.GetDisplayNode().SetVisibility(True)
             for name, selected in (("Inside", active), ("Outside", ~active)):
                 node = self.models[name]
@@ -342,7 +379,7 @@ class PlacementTool:
                 node.GetDisplayNode().SetVisibility(bool(selected.any()))
             self.drag.renderer.ResetCameraClippingRange()
             self.readout.setText(f"{active.mean():.1%} of the selected region in range "
-                                 f"({active.sum():,} of {len(active):,} voxels). Steering only.")
+                                 f"({active.sum():,} of {len(active):,} voxels). Before path checks.{comparison}")
             if not active.any():
                 self.status.setText("Move the array until some of the region is in range.")
                 return
@@ -384,6 +421,11 @@ class PlacementTool:
         _check_access(protocol)
         array = self.db.load_transducer(source.transducer_id)
         live = session.get_protocol().protocol
+        if self.water:
+            limits = self.limits()
+            if (pressure_limits(array, protocol, limits.threshold) != limits
+                    or self.coverage.response(session, limits.threshold) != limits):
+                raise ValueError("The pressure response changed. Reopen placement.")
         if (repr(protocol.virtual_fit_options) != repr(live.virtual_fit_options)
                 or repr(protocol.focal_pattern) != repr(live.focal_pattern)
                 or not np.array_equal(array.get_corners(units="mm"),
@@ -496,6 +538,7 @@ class PlacementTool:
         if self.drag:
             self.drag.close()
         self.drag = self.pose = self.region = self.saved = self.db = None
+        self.water_limits = None
         self.solid = self.screen = self.surface = self.body = self.transform = None
         self.coverage.positioning = False
         self.planning.ui.virtualfitCollapsible.setEnabled(self.was_enabled)
