@@ -53,6 +53,28 @@ class PlacementSessionTest(unittest.TestCase):
             self.assertIs(approval, False)
             np.testing.assert_allclose(np.diag([-1, -1, 1, 1]) @ transform.matrix, self.pose)
 
+    def test_only_saved_placements_coalesce_fit_refreshes(self):
+        from OpenLIFULib.placement_session import placement_fit_updates
+        from OpenLIFULib.session_load_cache import defer_table_refresh
+        calls = []
+        def refresh():
+            if not defer_table_refresh(refresh):
+                calls.append(1)
+        saved = self.save()
+        with placement_fit_updates(self.source):
+            refresh()
+            refresh()
+        self.assertEqual(len(calls), 2)
+        with self.assertRaisesRegex(RuntimeError, "load"):
+            with placement_fit_updates(saved):
+                for _ in range(230):
+                    refresh()
+                self.assertEqual(len(calls), 2)
+                raise RuntimeError("load")
+        self.assertEqual(len(calls), 3)
+        refresh()
+        self.assertEqual(len(calls), 4)
+
     def test_bad_inputs_and_conflict_do_not_overwrite(self):
         with patch("OpenLIFULib.placement_session.uuid4") as identifier:
             identifier.return_value.hex = "1234567890"

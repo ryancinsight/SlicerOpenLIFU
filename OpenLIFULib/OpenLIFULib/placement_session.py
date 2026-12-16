@@ -1,4 +1,5 @@
 """Save a new registered phantom session from a screened stationary placement."""
+from contextlib import nullcontext
 from copy import deepcopy
 from uuid import uuid4
 
@@ -10,6 +11,15 @@ from OpenLIFULib.steering_geometry import rigid_pose
 PLACEMENT = "phantom_surface_placement"
 SIZES = "phantom_target_diameters_ras_mm"
 REGIONS = ("Draft", "Expansion", "Margin")
+
+
+def placement_fit_updates(session):
+    """Keep all individual fit nodes while deferring repeated selector rebuilds."""
+    attrs = getattr(session, "attrs", None) or {}
+    if attrs.get("phantom") is True and PLACEMENT in attrs and attrs.get("review_ct_id"):
+        from OpenLIFULib.session_load_cache import batch_table_updates
+        return batch_table_updates()
+    return nullcontext()
 
 
 def save_placement(db, source, pose, fill, region, diameters, overlap, limits):
