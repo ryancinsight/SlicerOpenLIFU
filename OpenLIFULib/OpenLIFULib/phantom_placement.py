@@ -5,6 +5,7 @@ import numpy as np
 import slicer
 
 from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
+from OpenLIFULib.ear_screen import session_screen
 from OpenLIFULib.lazyimport import openlifu_lz, threadpoolctl_lz
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, rigid_pose
@@ -30,16 +31,18 @@ class Proposal:
     limits: Envelope
     source: tuple
     selected: int = 0
+    ear_report: str = ""
 
     @property
     def pose(self):
         return self.choices[self.selected].pose
 
     def matches(self, session, points):
-        return self.source == source_key(session) and np.array_equal(self.points, points)
+        return np.array_equal(self.points, points) and self.source == source_key(session, points)
 
 
-def source_key(session):
+def source_key(session, points):
+    screen = session_screen(session, points)
     volume = session.volume_node
     skin = get_skin_segmentation(volume)
     array = session.get_transducer().transducer.transducer
@@ -51,7 +54,7 @@ def source_key(session):
             bool(volume.GetParentTransformNode()), array.id, repr(options),
             tuple(array.get_standoff_transform_in_units("mm").flat),
             skin.GetID() if skin else None, skin.GetPolyData().GetMTime() if skin else None,
-            bool(skin and skin.GetParentTransformNode()))
+            bool(skin and skin.GetParentTransformNode()), screen.key if screen is not None else None)
 
 
 def pattern_points(pattern, xyz, units):
@@ -183,8 +186,10 @@ def propose(session, points, limits):
             options=options, skin_mesh=skin.GetPolyData())
     poses = [rigid_pose(LPS_TO_RAS @ transform) for transform in candidates]
     pattern = getattr(session.get_protocol().protocol, "focal_pattern", None)
-    choices = rank_placements(points, poses, limits, pattern, array.units)
-    return Proposal(points.copy(), choices, len(poses), limits, source_key(session))
+    screen = session_screen(session, points)
+    eligible, report = screen.filter_poses(poses) if screen is not None else (poses, "")
+    choices = rank_placements(points, eligible, limits, pattern, array.units)
+    return Proposal(points.copy(), choices, len(poses), limits, source_key(session, points), ear_report=report)
 
 
 def append_fit(planning, session, proposal, nodes, limits):
@@ -192,6 +197,9 @@ def append_fit(planning, session, proposal, nodes, limits):
     points = np.array([node.GetNthControlPointPositionWorld(0) for node in nodes])
     if not len(nodes) or not proposal.matches(session, points):
         raise ValueError("Targets or fitting inputs changed. Find a placement again.")
+    screen = session_screen(session, points)
+    if screen is not None and screen.conflicts(proposal.pose).any():
+        raise ValueError("Possible housing or path overlap with an ear box.")
     if any(n.GetParentTransformNode() for n in nodes):
         raise ValueError("Native virtual fitting requires untransformed targets.")
     inside = limits.margins(array_points(points, proposal.pose)) >= 0
