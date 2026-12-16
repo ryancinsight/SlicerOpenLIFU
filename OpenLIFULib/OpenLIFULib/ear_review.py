@@ -6,11 +6,12 @@ import vtk
 
 from OpenLIFULib.ear_screen import KEY, SIDES, ear_boxes
 from OpenLIFULib.ellipsoid_display import remove_spot_model
+from OpenLIFULib.registered_overlay import read_mr_ears
 from OpenLIFULib.steering_display import make_model
 from OpenLIFULib.util import get_openlifu_data_parameter_node
 
 
-def edit_bounds(parent, boxes, invalid=False):
+def edit_bounds(parent, boxes, invalid=False, mr_source=None):
     dialog = qt.QDialog(parent)
     dialog.setWindowTitle("Draft ear exclusions · RAS mm")
     form = qt.QVBoxLayout(dialog)
@@ -37,14 +38,21 @@ def edit_bounds(parent, boxes, invalid=False):
                     entry.setText(str(boxes[i, j, k]))
                 grid.addWidget(entry, row, 2+k)
                 entries.append(entry)
+    if mr_source is not None and boxes is not None:
+        extend = qt.QPushButton("Extend boxes to saved MR draft")
+        extend.setToolTip("Use the stored outer-ear labels, independent of their visibility or scene edits. "
+                          "Partial outlines can only enlarge the current entries.")
+        form.addWidget(extend)
     error = qt.QLabel()
+    error.setTextFormat(qt.Qt.PlainText)
+    error.setWordWrap(True)
     form.addWidget(error)
     actions = qt.QDialogButtonBox()
     actions.setStandardButtons(qt.QDialogButtonBox.Ok | qt.QDialogButtonBox.Cancel)
     form.addWidget(actions)
     result = []
 
-    def accept():
+    def entered_bounds():
         try:
             values = np.array([float(entry.text) for entry in entries]).reshape(2, 2, 3)
             if not np.isfinite(values).all() or np.any(values[:, 1] <= values[:, 0]):
@@ -52,8 +60,32 @@ def edit_bounds(parent, boxes, invalid=False):
         except ValueError:
             error.setText("Every minimum must be below its maximum. Use decimal points.")
             return
-        result.append(values)
-        dialog.accept()
+        return values
+
+    if mr_source is not None and boxes is not None:
+        def include_mr(*args):
+            values = entered_bounds()
+            if values is None:
+                return
+            try:
+                _, draft = read_mr_ears(*mr_source)
+                # Round only the MR contribution outwards. Preserve wider manual entries.
+                values[:, 0] = np.minimum(values[:, 0], np.floor(draft[:, 0] * 10) / 10)
+                values[:, 1] = np.maximum(values[:, 1], np.ceil(draft[:, 1] * 10) / 10)
+                for entry, value in zip(entries, values.flat):
+                    entry.setText(str(value))
+                error.setText("Included the visible portions of both outer ears. Check scan edges and CT "
+                              "alignment. OK applies the boxes to this session. Cancel discards the changes.")
+            except Exception as exc:
+                error.setText(f"Could not include the MR draft. {exc}")
+
+        extend.clicked.connect(include_mr)
+
+    def accept():
+        values = entered_bounds()
+        if values is not None:
+            result.append(values)
+            dialog.accept()
 
     actions.accepted.connect(accept)
     actions.rejected.connect(dialog.reject)
@@ -98,7 +130,14 @@ class EarReview:
                 invalid = False
             except (TypeError, ValueError):
                 boxes, invalid = None, True
-            values = edit_bounds(self.edit, boxes, invalid)
+            source = None
+            if boxes is not None:
+                viewer = self.coverage.planning.overlay_preview.viewer
+                if (viewer.session_pair and viewer.draft_folder and viewer.overlay_nodes
+                        and viewer.overlay_nodes[0] == session.volume_node
+                        and (viewer.draft_folder / "mr_ears.nii.gz").is_file()):
+                    source = (viewer.draft_folder, session.volume_node)
+            values = edit_bounds(self.edit, boxes, invalid, source)
             if values is None:
                 return
             active = self.coverage.action_session()
