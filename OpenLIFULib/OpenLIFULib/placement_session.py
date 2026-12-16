@@ -64,7 +64,8 @@ def save_placement(db, source, pose, fill, region, diameters, overlap, limits):
         }),
     }
     draft = Session(
-        id=f"placement_{token}", name=f"Phantom · {label} · {len(targets)} targets · {token[:6]}",
+        id=f"placement_{token}",
+        name=f"Phantom · {label} · {len(targets)} targets · {float(overlap):g}% overlap · {token[:6]}",
         subject_id=subject.id, volume_id=source.volume_id, transducer_id=source.transducer_id,
         protocol_id=source.protocol_id, array_transform=transform, targets=targets,
         virtual_fit_results={t.id: [(False, deepcopy(transform))] for t in targets}, attrs=attrs,
