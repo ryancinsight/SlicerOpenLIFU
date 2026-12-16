@@ -7,7 +7,7 @@ import slicer
 from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
 from OpenLIFULib.lazyimport import openlifu_lz, threadpoolctl_lz
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
-from OpenLIFULib.steering_geometry import Envelope, array_points, rigid_pose
+from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, rigid_pose
 from OpenLIFULib.transform_conversion import transducer_transform_node_from_openlifu
 from OpenLIFULib.virtual_fit_results import add_virtual_fit_result, get_virtual_fit_result_nodes
 
@@ -16,12 +16,24 @@ LPS_TO_RAS = np.diag([-1., -1., 1., 1.])
 
 
 @dataclass
+class Placement:
+    name: str
+    pose: np.ndarray
+    bounds: PatternBounds | None = None
+
+
+@dataclass
 class Proposal:
     points: np.ndarray
-    pose: np.ndarray
+    choices: list[Placement]
     count: int
     limits: Envelope
     source: tuple
+    selected: int = 0
+
+    @property
+    def pose(self):
+        return self.choices[self.selected].pose
 
     def matches(self, session, points):
         return self.source == source_key(session) and np.array_equal(self.points, points)
@@ -31,13 +43,74 @@ def source_key(session):
     volume = session.volume_node
     skin = get_skin_segmentation(volume)
     array = session.get_transducer().transducer.transducer
-    options = session.get_protocol().protocol.virtual_fit_options
-    return (session.get_session_id(), volume.GetID(), volume.GetImageData().GetMTime(),
+    protocol = session.get_protocol().protocol
+    options = protocol.virtual_fit_options
+    return (array.units, repr(getattr(protocol, "focal_pattern", None)),
+            session.get_session_id(), volume.GetID(), volume.GetImageData().GetMTime(),
             tuple(get_IJK2RAS(volume).flat),
             bool(volume.GetParentTransformNode()), array.id, repr(options),
             tuple(array.get_standoff_transform_in_units("mm").flat),
             skin.GetID() if skin else None, skin.GetPolyData().GetMTime() if skin else None,
             bool(skin and skin.GetParentTransformNode()))
+
+
+def pattern_points(pattern, xyz, units):
+    """Use the installed focal pattern in the array frame, including off-axis spoke tilt."""
+    if (pattern is None or units != "mm" or getattr(pattern, "distance_units", "mm") != "mm"
+            or not 1 <= pattern.num_foci() <= 256 or pattern.num_foci() * len(xyz) > 100000):
+        return None
+    point = openlifu_lz().Point
+    groups = []
+    for row in xyz:
+        foci = pattern.get_targets(point(position=row.copy(), units="mm", dims=("x", "y", "z")))
+        if len(foci) != pattern.num_foci() or any(f.units != "mm" for f in foci):
+            return None
+        groups.append([f.position for f in foci])
+    return np.asarray(groups)
+
+
+def candidate_bounds(pattern, xyz, units):
+    """Find extrema using the same Wheel implementation as the per-pose readout."""
+    from openlifu.bf.focal_patterns import SinglePoint, Wheel
+
+    if units != "mm":
+        return None
+    if type(pattern) is SinglePoint:
+        return PatternBounds.from_foci(xyz[:, None, :])
+    if (type(pattern) is not Wheel or pattern.distance_units != "mm"
+            or pattern.num_foci() * len(xyz) > 100000 or not np.isfinite(pattern.spoke_radius)):
+        return None
+    # A spoke can move any depth or transverse radius by at most its length.
+    # Even with no central focus, rows more than two lengths from all three
+    # centre extrema cannot set a bound. Evaluate all spokes on the remaining rows.
+    depth = xyz[:, 2]
+    radius = np.hypot(xyz[:, 0], xyz[:, 1])
+    band = (1 if pattern.center else 2) * pattern.spoke_radius + 1e-8
+    edge = ((radius >= radius.max() - band) | (depth <= depth.min() + band)
+            | (depth >= depth.max() - band))
+    foci = pattern_points(pattern, xyz[edge], units)
+    return None if foci is None else PatternBounds.from_foci(foci)
+
+
+def rank_placements(points, poses, limits, pattern, units):
+    """Keep each minimum paired with the exact candidate that produced it."""
+    best = limits.best_index(points, poses)
+    choices = [Placement("Most centres at search limits", poses[best])]
+    if pattern is None:
+        return choices
+    scored = []
+    for pose in poses:
+        bounds = candidate_bounds(pattern, array_points(points, pose), units)
+        if bounds is None:
+            return choices
+        if bounds.near >= 0:
+            scored.append((bounds.radius, bounds.far - bounds.near, bounds, pose))
+    if not scored:
+        return choices
+    for name, primary, secondary in (("Smallest radius", 0, 1), ("Shortest depth span", 1, 0)):
+        _, _, bounds, pose = min(scored, key=lambda row: (row[primary], row[secondary]))
+        choices.append(Placement(name, pose, bounds))
+    return choices
 
 
 def propose(session, points, limits):
@@ -61,8 +134,9 @@ def propose(session, points, limits):
             standoff_transform=array.get_standoff_transform_in_units("mm"),
             options=options, skin_mesh=skin.GetPolyData())
     poses = [rigid_pose(LPS_TO_RAS @ transform) for transform in candidates]
-    best = limits.best_index(points, poses)
-    return Proposal(points.copy(), poses[best], len(poses), limits, source_key(session))
+    pattern = getattr(session.get_protocol().protocol, "focal_pattern", None)
+    choices = rank_placements(points, poses, limits, pattern, array.units)
+    return Proposal(points.copy(), choices, len(poses), limits, source_key(session))
 
 
 def append_fit(planning, session, proposal, nodes, limits):
