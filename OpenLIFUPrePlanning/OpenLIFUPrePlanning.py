@@ -1,5 +1,6 @@
 # Standard library imports
 from collections import defaultdict
+from dataclasses import replace
 from functools import partial
 from typing import Callable, Optional, TYPE_CHECKING, Dict, List, Union
 
@@ -36,6 +37,7 @@ from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
 from OpenLIFULib.events import SlicerOpenLIFUEvents
 from OpenLIFULib.overlay_preview import OverlayPreview
 from OpenLIFULib.phantom_coverage import PhantomCoverage
+from OpenLIFULib.phantom_placement import filter_single_fits, single_fit_inputs
 from OpenLIFULib.guided_mode_util import GuidedWorkflowMixin
 from OpenLIFULib.skinseg import get_skin_segmentation, generate_skin_segmentation
 from OpenLIFULib.targets import fiducial_to_openlifu_point_id
@@ -792,7 +794,10 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         if self.coverage.group_fit:
             self.coverage.search()
             return
-        self.create_virtual_fit_result(auto_fit = True)
+        try:
+            self.create_virtual_fit_result(auto_fit=True)
+        except (ValueError, RuntimeError) as exc:
+            slicer.util.errorDisplay(str(exc), windowTitle="Automatic fitting unavailable")
     
     def onAddVirtualFitResultClicked(self):
         self.create_virtual_fit_result(auto_fit = False)
@@ -859,7 +864,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
             slicer.app.processEvents()
 
         target_id = fiducial_to_openlifu_point_id(target)
-        notify(f"Removing any existing virtual fit results for {target_id}.")
+        notify(f"Finding virtual fits for {target_id}.")
 
         with BusyCursor():
             try:
@@ -870,6 +875,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
                     target = target,
                     progress_callback = progress_callback,
                     include_debug_info = self.ui.virtualfitDebugCheckbox.checked,
+                    live_selection = self.algorithm_input_widget.get_current_data,
                 )
             finally:
                 self.resetVirtualFitProgressDisplay()
@@ -1135,6 +1141,7 @@ class OpenLIFUPrePlanningLogic(ScriptedLoadableModuleLogic):
         target: vtkMRMLMarkupsFiducialNode,
         progress_callback : Callable[[int,str],None],
         include_debug_info : bool,
+        live_selection: Optional[Callable] = None,
     ) -> Optional[vtkMRMLTransformNode]:
 
         add_slicer_log_handler("VirtualFit", "Virtual fitting")
@@ -1143,6 +1150,14 @@ class OpenLIFUPrePlanningLogic(ScriptedLoadableModuleLogic):
         protocol_openlifu : "openlifu.Protocol" = protocol.protocol
 
         units = "mm" # These are the units of the output space of the transform returned by get_IJK2RAS
+
+        session = get_openlifu_data_parameter_node().loaded_session
+        snapshot, screen = single_fit_inputs(session, volume, target, transducer, protocol)
+        original_target_id = fiducial_to_openlifu_point_id(target)
+        options = protocol_openlifu.virtual_fit_options
+        if screen is not None:
+            limit = options.top_n_candidates
+            options = replace(options, top_n_candidates=max(limit, 10000))
 
         # Get the skin mesh associated with the volume
         skin_mesh_node = get_skin_segmentation(volume)
@@ -1159,7 +1174,7 @@ class OpenLIFUPrePlanningLogic(ScriptedLoadableModuleLogic):
                 units = units,
                 target_RAS = target.GetNthControlPointPosition(0),
                 standoff_transform = transducer_openlifu.get_standoff_transform_in_units(units),
-                options = protocol_openlifu.virtual_fit_options,
+                options = options,
                 skin_mesh = skin_mesh_node.GetPolyData(),
                 progress_callback = progress_callback,
                 include_debug_info = include_debug_info,
@@ -1170,6 +1185,18 @@ class OpenLIFUPrePlanningLogic(ScriptedLoadableModuleLogic):
 
         session = get_openlifu_data_parameter_node().loaded_session
         session_id : Optional[str] = session.get_session_id() if session is not None else None
+        if screen is not None and live_selection is not None:
+            selected = live_selection()
+            if (not selected or selected.get("Volume") != volume or selected.get("Target") != target
+                    or not selected.get("Transducer") or not selected.get("Protocol")):
+                raise ValueError("Phantom fitting selections changed. Run auto-fitting again.")
+            current, _ = single_fit_inputs(session, volume, target, selected["Transducer"], selected["Protocol"])
+        else:
+            current, _ = single_fit_inputs(session, volume, target, transducer, protocol)
+        if current != snapshot or fiducial_to_openlifu_point_id(target) != original_target_id:
+            raise ValueError("Phantom fitting inputs changed. Run auto-fitting again.")
+        if screen is not None:
+            vf_transforms = filter_single_fits(vf_transforms, screen, limit)
 
         target_id = fiducial_to_openlifu_point_id(target)
         self.clear_virtual_fit_results(target = target) # TODO: This should only clear the previously computed automatic ones

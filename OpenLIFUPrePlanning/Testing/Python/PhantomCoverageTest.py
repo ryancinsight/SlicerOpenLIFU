@@ -334,6 +334,84 @@ class PhantomCoverageTest(unittest.TestCase):
             self.assertEqual(self.display(), "ready")
             self.assertIsNotNone(c.ears.orbits.model)
 
+    def test_single_screen_uses_selected_pattern_and_blocks_air(self):
+        from OpenLIFULib.ear_screen import AirVoxels
+        from OpenLIFULib.phantom_placement import single_fit_inputs
+        args = (self.session, self.volume, self.target, self.session.get_transducer(), self.session.get_protocol())
+        self.assertEqual(single_fit_inputs(*args), (None, None))
+        self.session.session.session.attrs["review_ct_id"] = "ct"
+        affine = np.eye(4)
+        affine[2, 3] = 50
+        air = AirVoxels(np.ones((1, 1, 1), np.uint8), affine)
+        with patch("OpenLIFULib.phantom_placement.session_screen",
+                   return_value=Obj(air=air, orbits=air, shapes=None)) as screen:
+            with self.assertRaisesRegex(ValueError, "inside CT air"):
+                single_fit_inputs(*args)
+            self.assertIs(screen.call_args.kwargs["wrapper"], args[-2])
+            self.assertIs(screen.call_args.kwargs["protocol"], args[-1])
+        self.target.SetAndObserveTransformNodeID(self.tracked.GetID())
+        with self.assertRaisesRegex(ValueError, "untransformed"):
+            single_fit_inputs(*args)
+
+    def test_single_ranking_converts_lps_and_filters_before_truncating(self):
+        from OpenLIFULib.ear_screen import EarScreen
+        from OpenLIFULib.phantom_placement import filter_single_fits
+        screen = EarScreen(np.array([[[-12, -1, -3], [-8, 1, -1]], [[80, 80, 80], [90, 90, 90]]]),
+                           [[-3, -3, -5], [3, 3, 0]], [[-1, -1, 0], [1, 1, 0]], [[0, 0, 50]], 1.)
+        poses = [np.eye(4) for _ in range(3)]
+        for x, pose in zip([10., -10., -15.], poses):
+            pose[0, 3] = x
+        kept = filter_single_fits(poses, screen, 1)
+        self.assertEqual(len(kept), 1)
+        self.assertIs(kept[0], poses[1])
+        with self.assertRaisesRegex(ValueError, "No sampled pose"):
+            filter_single_fits(poses[:1], screen, 1)
+
+    def test_single_rejection_precedes_clearing_existing_fits(self):
+        import OpenLIFUPrePlanning as module
+        from dataclasses import dataclass
+        from unittest.mock import Mock
+
+        @dataclass
+        class Options:
+            top_n_candidates: int = 2
+
+        transducer = self.session.get_transducer()
+        transducer.transducer.transducer.get_standoff_transform_in_units = lambda units: np.eye(4)
+        protocol = Obj(protocol=Obj(virtual_fit_options=Options()))
+        logic = Mock()
+        method = module.OpenLIFUPrePlanningLogic.virtual_fit
+        rejected = Mock()
+        rejected.filter_poses.side_effect = ValueError("No sampled pose")
+        for current in ("initial", "changed"):
+            with patch.object(module, "get_openlifu_data_parameter_node", return_value=Obj(
+                    loaded_session=self.session)), patch.object(module, "get_skin_segmentation", return_value=Mock()), patch.object(
+                    module, "single_fit_inputs", side_effect=[("initial", rejected), (current, rejected)]), patch.object(
+                    module, "openlifu_lz", return_value=Obj(run_virtual_fit=Mock(return_value=[np.eye(4)]))) as api:
+                with self.assertRaisesRegex(ValueError, "No sampled pose|inputs changed"):
+                    method(logic, protocol, transducer, self.volume, self.target, None, False)
+                self.assertEqual(api.return_value.run_virtual_fit.call_args.kwargs["options"].top_n_candidates, 10000)
+                self.assertEqual(protocol.protocol.virtual_fit_options.top_n_candidates, 2)
+                logic.clear_virtual_fit_results.assert_not_called()
+
+        selections = {"Volume": self.volume, "Target": self.target,
+                      "Transducer": transducer, "Protocol": protocol}
+        with patch.object(module, "get_openlifu_data_parameter_node", return_value=Obj(
+                loaded_session=self.session)), patch.object(module, "get_skin_segmentation", return_value=Mock()), patch.object(
+                module, "single_fit_inputs", return_value=("initial", rejected)), patch.object(
+                module, "openlifu_lz", return_value=Obj(run_virtual_fit=Mock(return_value=[np.eye(4)]))):
+            with self.assertRaisesRegex(ValueError, "selections changed"):
+                method(logic, protocol, transducer, self.volume, self.target, None, False,
+                       live_selection=lambda: {**selections, "Target": None})
+
+            def renamed():
+                self.target.SetName("changed while fitting")
+                return selections
+
+            with self.assertRaisesRegex(ValueError, "inputs changed"):
+                method(logic, protocol, transducer, self.volume, self.target, None, False, live_selection=renamed)
+            logic.clear_virtual_fit_results.assert_not_called()
+
     def test_shape_regeneration_and_marker_independence(self):
         from OpenLIFULib.ct_ear_review import CTEarReview
 
