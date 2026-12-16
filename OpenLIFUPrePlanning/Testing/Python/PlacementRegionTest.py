@@ -29,6 +29,23 @@ class PlacementRegionTest(unittest.TestCase):
         self.screen = EarScreen(ears, [[-2, -2, -3], [2, 2, 0]], [[-1, -1, 0], [1, 1, 0]],
                                 [[0., 0., 40.]], 1., air=air, orbits=orbits)
 
+    def test_review_distinguishes_individual_paths_from_combined_bounds(self):
+        from OpenLIFULib.placement_region import placement_report
+        housing = Obj(overlaps=lambda p: False)
+        self.screen.points = np.array([[-14., 0., 40.], [14., 0., 40.]])
+        text = placement_report(self.screen, housing, np.eye(4))
+        self.assertIn("2/2 unflagged", text)
+        self.assertIn("Bounding box and combined paths · Possible overlap", text)
+        self.screen.points[0, 0] = 0.
+        housing.overlaps = lambda p: True
+        text = placement_report(self.screen, housing, np.eye(4))
+        self.assertIn("cover · possible overlap", text)
+        self.assertIn("1/2 unflagged", text)
+        self.assertIn("CT air 1", text)
+        self.screen.air = None
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            placement_report(self.screen, housing, np.eye(4))
+
     def test_front_surface_and_standoff(self):
         sphere = vtk.vtkSphereSource()
         sphere.SetRadius(50)
