@@ -41,6 +41,7 @@ from OpenLIFULib.util import (
     replace_widget,
 )
 from OpenLIFULib.notifications import notify
+from OpenLIFULib.phantom_simulation import prepare_phantom_protocol
 
 # These imports are deferred at runtime using openlifu_lz,
 # but are done here for IDE and static analysis purposes
@@ -690,10 +691,20 @@ def compute_solution_openlifu(
             Note: It should be weighted by the number of times each focus point is focused on, but this functionality is not yet represented by openlifu.
     """
     session = get_openlifu_data_parameter_node().loaded_session
+    array = transducer.transducer.transducer
+    target = fiducial_to_openlifu_point_in_transducer_coords(target_node, transducer, name='sonication target')
+    if session is not None and session.session.session.attrs.get("phantom") is True:
+        if target_node.GetParentTransformNode() or transducer.transform_node.GetParentTransformNode():
+            raise ValueError("Use unparented target and transducer transforms for phantom simulation.")
+        prepared = prepare_phantom_protocol(protocol, array, target)
+        if prepared is not protocol:
+            notify(f"Phantom simulation grid expanded to include all {array.numelements()} elements. "
+                   "The saved protocol is unchanged.")
+        protocol = prepared
     solution, simulation_result_aggregated, scaled_solution_analysis = protocol.calc_solution(
-        transducer=transducer.transducer.transducer,
+        transducer=array,
         volume=make_xarray_in_transducer_coords_from_volume(volume_node, transducer, protocol),
-        target=fiducial_to_openlifu_point_in_transducer_coords(target_node, transducer, name = 'sonication target'),
+        target=target,
         session=session.session.session if session is not None else None,
     )
     return solution, simulation_result_aggregated["p_min"], simulation_result_aggregated["intensity"], scaled_solution_analysis
