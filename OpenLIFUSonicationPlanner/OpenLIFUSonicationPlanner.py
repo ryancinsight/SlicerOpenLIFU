@@ -334,7 +334,9 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
             self.ui.renderPNPCheckBox.setToolTip("Compute a solution first to generate a PNP volume that can be visualized")
         else:
             self.ui.renderPNPCheckBox.enabled = True
-            self.ui.renderPNPCheckBox.setToolTip("Show the PNP volume in the 3D view with maximum intensity projection")
+            self.ui.renderPNPCheckBox.setToolTip(
+                "Show the maximum peak negative pressure across separate focus positions." if multi
+                else "Show the PNP volume in the 3D view with maximum intensity projection")
 
     def updatePNPSliders(self, caller=None, event=None) -> None:
         """
@@ -551,8 +553,8 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         elif data_parameter_node.loaded_solution.is_multi_focus():
             revoke = data_parameter_node.loaded_solution.is_approved()
             self.ui.approveButton.setEnabled(revoke)
-            self.ui.approveButton.setText("Revoke approval" if revoke else "Multi-focus · simulation only")
-            self.ui.approveButton.setToolTip("Multi-focus delivery is unsupported. Existing approvals can be revoked.")
+            self.ui.approveButton.setText("Revoke approval" if revoke else "Sequential pattern · simulation only")
+            self.ui.approveButton.setToolTip("The device loader cannot switch focus positions in a sequence. Existing approvals can be revoked.")
         elif not self.logic.solution_analysis_exists():
             self.ui.approveButton.setEnabled(False)
             self.ui.approveButton.setToolTip("The solution cannot be approved because there is no solution analysis.")
@@ -670,7 +672,7 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
             self.workflow_controls.status_text = "Compute a sonication solution to proceed."
         elif get_openlifu_data_parameter_node().loaded_solution.is_multi_focus():
             self.workflow_controls.can_proceed = False
-            self.workflow_controls.status_text = "Multi-focus simulation only. Device delivery is unsupported."
+            self.workflow_controls.status_text = "Simulation only. Device loading supports one fixed focus."
         elif not get_openlifu_data_parameter_node().loaded_solution.is_approved():
             self.workflow_controls.can_proceed = False
             self.workflow_controls.status_text = "Approve a sonication solution to proceed."
