@@ -76,6 +76,10 @@ class Fill:
     covered: int
 
 
+class NoCoverage(ValueError):
+    """A valid candidate pose cannot generate any screened targets."""
+
+
 class PlacementRegion:
     """Cache physical voxel centres for interactive steering-only coverage."""
 
@@ -93,9 +97,9 @@ class PlacementRegion:
         pose = rigid_pose(pose)
         inside = self.inside(pose, limits, options, screen.radius)
         if not inside.any():
-            raise ValueError("The selected region is outside the steering envelope.")
+            raise NoCoverage("The selected region is outside the steering envelope.")
         if housing.overlaps(pose):
-            raise ValueError("Housing intersects a no-pass region or covers an orbit. Move the array.")
+            raise NoCoverage("Housing intersects a no-pass region or covers an orbit. Move the array.")
         # Crop without interpolating. Never write to the input segmentation.
         selected = self.ijk[inside]
         offset = selected.min(0)
@@ -114,7 +118,7 @@ class PlacementRegion:
         trial.points = candidates
         ids = [i for i in np.flatnonzero(eligible) if not _path_screen(trial, [i]).conflicts(pose).any()]
         if not ids:
-            raise ValueError("No target passed the full aperture, path and steering checks.")
+            raise NoCoverage("No target passed the full aperture, path and steering checks.")
         points = candidates[ids]
         radii = np.asarray(diameters) / 2
         distances = cKDTree(points / radii).query(self.points[inside] / radii)[0]
