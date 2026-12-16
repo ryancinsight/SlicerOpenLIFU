@@ -19,6 +19,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/steering_display.py
   OpenLIFULib/phantom_coverage.py
   OpenLIFULib/phantom_placement.py
+  OpenLIFULib/placement_region.py
   OpenLIFULib/ear_screen.py
   OpenLIFULib/housing_geometry.py
   OpenLIFULib/ear_landmarks.py
