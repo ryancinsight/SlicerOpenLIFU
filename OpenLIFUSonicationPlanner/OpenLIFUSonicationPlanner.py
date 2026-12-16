@@ -42,8 +42,8 @@ from OpenLIFULib.util import (
 )
 from OpenLIFULib.notifications import notify
 from OpenLIFULib.phantom_simulation import (
-    PhantomVolumeViews, field_preview_protocol, field_summary, field_window_options,
-    planner_analysis_table, prepare_phantom_protocol, select_matching_phantom_target,
+    PhantomVolumeViews, default_solver_mode, field_preview_protocol, field_summary, field_window_options,
+    planner_analysis_table, prepare_phantom_protocol, select_matching_phantom_target, solver_protocol,
 )
 
 # These imports are deferred at runtime using openlifu_lz,
@@ -160,6 +160,13 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         self.algorithm_input_widget = OpenLIFUAlgorithmInputWidget(algorithm_input_names, parent = self.ui.algorithmInputWidgetPlaceholder.parentWidget())
         replace_widget(self.ui.algorithmInputWidgetPlaceholder, self.algorithm_input_widget, self.ui)
 
+        self.solverMode = qt.QComboBox()
+        self.solverMode.addItem("Solver · Prefer CUDA when available", "auto")
+        self.solverMode.addItem("Solver · CPU only", "cpu")
+        self.solverMode.addItem("Solver · Use protocol setting", "protocol")
+        self.solverMode.setToolTip("Prefer CUDA checks the NVIDIA device and k-Wave before running. "
+                                   "If unavailable, it selects CPU. The saved protocol stays unchanged.")
+        self.solverSessionKey = None
         self.fieldWindow = qt.QComboBox()
         self.fieldWindow.setToolTip("Short previews include propagation time and keep the protocol "
                                     "pulse for duty calculations. They do not simulate a full sequence.")
@@ -169,7 +176,8 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         self.fieldInfo.setTextFormat(qt.Qt.PlainText)
         layout = self.ui.permissionsWidget.layout()
         layout.insertWidget(0, self.fieldWindow)
-        layout.insertWidget(1, self.fieldInfo)
+        layout.insertWidget(1, self.solverMode)
+        layout.insertWidget(2, self.fieldInfo)
         self.algorithm_input_widget.inputs_dict["Protocol"].combo_box.connect("activated(int)", self.updateFieldWindow)
         # Initialize UI
         self.updateInputOptions()
@@ -302,6 +310,11 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         session = get_openlifu_data_parameter_node().loaded_session
         selected = self.algorithm_input_widget.inputs_dict["Protocol"].combo_box.currentData
         protocol = selected.protocol if selected else None
+        default = default_solver_mode(session)
+        session_key = (session.get_subject_id(), session.get_session_id()) if session is not None else None
+        if (session_key, default) != self.solverSessionKey:
+            self.solverSessionKey = (session_key, default)
+            self.solverMode.setCurrentIndex(self.solverMode.findData(default))
         options = field_window_options(session, protocol)
         self.fieldWindow.setVisible(bool(options))
         key = (session.get_session_id(), protocol.id, options) if options else None
@@ -326,8 +339,14 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     def updateRenderPNPCheckBox(self):
         loaded = get_openlifu_data_parameter_node().loaded_solution
         multi = loaded is not None and loaded.is_multi_focus()
-        self.fieldInfo.setVisible(multi)
-        self.fieldInfo.setText(field_summary(loaded.solution.solution) if multi else "")
+        summary = field_summary(loaded.solution.solution) if multi else ""
+        if loaded is not None:
+            result = loaded.solution.solution.simulation_result
+            backend = result.attrs.get("kwave_solver") if result is not None else None
+            if backend:
+                summary = f"Computed with {backend}\n{summary}".strip()
+        self.fieldInfo.setVisible(bool(summary))
+        self.fieldInfo.setText(summary)
         if get_openlifu_data_parameter_node().loaded_solution is None:
             self.ui.renderPNPCheckBox.enabled = False
             self.ui.renderPNPCheckBox.checked = False
@@ -450,6 +469,7 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     def onComputeSolutionClicked(self, checked:bool):
         activeData = self.algorithm_input_widget.get_current_data()
         cycles = self.fieldWindow.currentData or None
+        solver_mode = self.solverMode.currentData
         if cycles and cycles not in field_window_options(
                 get_openlifu_data_parameter_node().loaded_session, activeData["Protocol"].protocol):
             raise ValueError("The selected field preview no longer matches the session.")
@@ -466,7 +486,8 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
                 self.ui.solutionProgressBar.maximum = 0
                 slicer.app.processEvents()
                 self.logic.computeSolution(activeData["Volume"], activeData["Target"],
-                                           activeData["Transducer"], activeData["Protocol"], preview_cycles=cycles)
+                                           activeData["Transducer"], activeData["Protocol"],
+                                           preview_cycles=cycles, solver_mode=solver_mode)
             finally:
                 self.updateSolutionProgressBar()
 
@@ -738,7 +759,8 @@ def compute_solution_openlifu(
         transducer:SlicerOpenLIFUTransducer,
         target_node:vtkMRMLMarkupsFiducialNode,
         volume_node:vtkMRMLScalarVolumeNode,
-        preview_cycles=None
+        preview_cycles=None,
+        solver_mode=None,
     ) -> "Tuple[openlifu.Solution, xarray.DataArray, xarray.DataArray, openlifu.plan.SolutionAnalysis]":
     """Run openlifu beamforming and k-wave simulation
 
@@ -759,12 +781,19 @@ def compute_solution_openlifu(
             notify(f"Phantom simulation grid expanded to include all {array.numelements()} elements. "
                    "The saved protocol is unchanged.")
         protocol = prepared
+    if solver_mode is None:
+        solver_mode = default_solver_mode(session)
+    protocol, backend = solver_protocol(protocol, solver_mode)
+    if backend:
+        notify(f"Running k-Wave with {backend}")
     solution, simulation_result_aggregated, scaled_solution_analysis = protocol.calc_solution(
         transducer=array,
         volume=make_xarray_in_transducer_coords_from_volume(volume_node, transducer, protocol),
         target=target,
         session=session.session.session if session is not None else None,
     )
+    if backend:
+        solution.simulation_result.attrs["kwave_solver"] = backend
     return solution, simulation_result_aggregated["p_min"], simulation_result_aggregated["intensity"], scaled_solution_analysis
 
 
@@ -796,7 +825,10 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
             inputVolume: vtkMRMLScalarVolumeNode,
             inputTarget: vtkMRMLMarkupsFiducialNode,
             inputTransducer : SlicerOpenLIFUTransducer,
-            inputProtocol: SlicerOpenLIFUProtocol, preview_cycles=None) -> Tuple[SlicerOpenLIFUSolution, SlicerOpenLIFUSolutionAnalysis]:
+            inputProtocol: SlicerOpenLIFUProtocol,
+            preview_cycles=None,
+            solver_mode=None,
+    ) -> Tuple[SlicerOpenLIFUSolution, SlicerOpenLIFUSolutionAnalysis]:
         """Compute solution for the given volume, target, transducer, and protocol, setting the solution as the active solution.
         Note that setting the solution will trigger a write of the solution to the databse if there is an active session.
         """
@@ -806,6 +838,7 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
             inputTarget,
             inputVolume,
             preview_cycles=preview_cycles,
+            solver_mode=solver_mode,
         )
         solution = SlicerOpenLIFUSolution.initialize_from_openlifu_data(
             solution = solution_openlifu,
