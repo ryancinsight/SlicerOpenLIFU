@@ -1,0 +1,517 @@
+"""Placement-first, registered phantom planning in the existing Pre-Planning module."""
+import numpy as np
+import qt
+import slicer
+import vtk
+
+from OpenLIFULib.ear_screen import registered_phantom, session_screen
+from OpenLIFULib.ellipsoid_display import ellipsoid_mesh, remove_spot_model
+from OpenLIFULib.housing_geometry import HousingGeometry
+from OpenLIFULib.overlay_preview import is_phantom, overlay_grid
+from OpenLIFULib.phantom_placement import _housing, source_key
+from OpenLIFULib.placement_region import PlacementRegion, Surface
+from OpenLIFULib.placement_session import PLACEMENT, REGIONS, save_placement
+from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
+from OpenLIFULib.steering_display import cylinder_mesh, make_model
+from OpenLIFULib.steering_geometry import Envelope
+from OpenLIFULib.surface_drag import SurfaceDrag, region_mesh
+from OpenLIFULib.user_account_mode_util import get_current_user, get_user_account_mode_state
+from OpenLIFULib.util import BusyCursor, get_cur_db
+from OpenLIFULib.virtual_fit_results import get_virtual_fit_result_nodes
+
+
+def _check_access(protocol):
+    if get_user_account_mode_state():
+        roles = get_current_user().roles
+        if "admin" not in roles and not any(role in protocol.allowed_roles for role in roles):
+            raise PermissionError("The current user does not have access to this protocol.")
+
+
+def _row(layout, *controls):
+    row = qt.QHBoxLayout()
+    for control in controls:
+        row.addWidget(qt.QLabel(control) if isinstance(control, str) else control)
+    layout.addLayout(row)
+
+
+def _spin(value, minimum=.1, maximum=500., suffix=" mm"):
+    spin = qt.QDoubleSpinBox()
+    spin.setDecimals(2)
+    spin.setRange(minimum, maximum)
+    spin.setValue(value)
+    spin.setSuffix(suffix)
+    spin.setKeyboardTracking(False)
+    return spin
+
+
+class PlacementTool:
+    def __init__(self, planning):
+        self.planning = planning
+        self.coverage = planning.coverage
+        self.overlay = planning.overlay_preview
+        self.viewer = self.overlay.viewer
+        self.drag = self.pose = self.saved = self.volume = None
+        self.solid = self.region = self.screen = None
+        self.models = {}
+        self.hidden = []
+        self.watched = ()
+        self.layout_manager = None
+        self.start = qt.QPushButton("Position transducer first…")
+        self.shortcut = qt.QPushButton("Position transducer first…")
+        self.box = qt.QWidget()
+        parent = planning.ui.permissionsWidget1.layout()
+        parent.insertWidget(0, self.start)
+        parent.insertWidget(1, self.box)
+        planning.ui.permissionsWidget2.layout().insertWidget(0, self.shortcut)
+        self.start.clicked.connect(self.begin)
+        self.shortcut.clicked.connect(self.begin)
+        self.box.hide()
+        self.start.hide()
+        self.shortcut.hide()
+        panel = qt.QVBoxLayout(self.box)
+        panel.setContentsMargins(0, 0, 0, 0)
+        self.controls = qt.QGroupBox("Position on skin · phantom only")
+        panel.addWidget(self.controls)
+        layout = qt.QVBoxLayout(self.controls)
+        self.choice = qt.QComboBox()
+        self.choice.addItems(["Draft contour", "Expansion", "Margin only"])
+        self.choice.setCurrentIndex(1)
+        self.choice.currentIndexChanged.connect(self.change_region)
+        self.move = qt.QCheckBox("Drag on skin")
+        self.move.setChecked(True)
+        self.move.toggled.connect(self.toggle_drag)
+        _row(layout, "Overlay", self.choice, self.move)
+        self.roll = qt.QSlider(qt.Qt.Horizontal)
+        self.roll.setRange(-180, 180)
+        self.roll_label = qt.QLabel("0°")
+        self.roll.valueChanged.connect(self.twist)
+        _row(layout, "Roll", self.roll, self.roll_label)
+        self.radius, self.near, self.far = _spin(20.), _spin(30., 0.), _spin(110.)
+        _row(layout, "Radius", self.radius, "Near", self.near, "Far", self.far)
+        self.widths = [_spin(d) for d in (8., 8., 11.25)]
+        _row(layout, "Spot X", self.widths[0], "Y", self.widths[1], "Z", self.widths[2])
+        self.overlap = _spin(60., 0., 99., "%")
+        _row(layout, "Linear overlap", self.overlap)
+        for spin in (self.radius, self.near, self.far, *self.widths, self.overlap):
+            spin.valueChanged.connect(self.schedule)
+        help_text = qt.QLabel("Drag in 3D. Uncheck Drag on skin to rotate the view. Cyan shows estimated "
+                             "steering. Green and orange show the region inside and outside the full Wheel "
+                             "steering limits. RAS spot sizes and steering are estimates, unverified for 2×155 kHz.")
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        self.readout = qt.QLabel()
+        self.readout.setWordWrap(True)
+        layout.addWidget(self.readout)
+        self.save = qt.QPushButton("Save placement and populate targets")
+        self.save.setToolTip("Write a separate session. Existing targets, fits and approvals stay in the original.")
+        self.save.clicked.connect(self.populate)
+        layout.addWidget(self.save)
+        self.status = qt.QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(qt.Qt.PlainText)
+        panel.addWidget(self.status)
+        self.open = qt.QPushButton("Open saved session")
+        self.open.clicked.connect(self.open_saved)
+        self.cancel = qt.QPushButton("Close placement")
+        self.cancel.clicked.connect(self.stop)
+        _row(panel, self.open, self.cancel)
+        self.paint = qt.QTimer(self.box)
+        self.paint.setSingleShot(True)
+        self.paint.timeout.connect(self.draw)
+        self.check = qt.QTimer(self.box)
+        self.check.setSingleShot(True)
+        self.check.timeout.connect(self.check_housing)
+        self.viewer.session_bar.visibilityChanged.connect(self.refresh)
+
+    def available(self):
+        session = self.viewer.logic.getParameterNode().loaded_session
+        return bool(is_phantom(session) and registered_phantom(session)
+                    and self.viewer.session_pair and self.viewer.draft_folder)
+
+    def refresh(self, *args):
+        available = self.available()
+        if self.volume is not None and (not available or not self.viewer.overlay_nodes
+                            or self.viewer.overlay_nodes[0] != self.volume):
+            self.stop()
+            return
+        if self.volume is not None:
+            self.overlay.box.hide()
+        visible = available and self.volume is None
+        self.start.setVisible(visible)
+        self.shortcut.setVisible(visible)
+
+    def model(self, key, color, opacity, slices=True):
+        node = make_model("Placement · " + key, color, opacity)
+        self.models[key] = node
+        node.GetDisplayNode().SetVisibility2D(slices)
+        return node
+
+    def hide_original(self, node):
+        if node and node.GetScene() and node.GetDisplayNode() and node.GetDisplayNode().GetVisibility():
+            self.hidden.append(node)
+            node.GetDisplayNode().SetVisibility(False)
+
+    def load_region(self):
+        index = self.choice.currentIndex
+        for i, toggle in enumerate(self.viewer.session_checks):
+            if index in (i, 2):
+                toggle.setChecked(True)
+        self.viewer.restore_review_pair()
+        self.region = PlacementRegion(*overlay_grid(self.viewer, index))
+        self.region_index = index
+
+    def begin(self, *args):
+        if self.volume is not None or not self.available():
+            return
+        try:
+            session = self.coverage.action_session()
+            lm = slicer.app.layoutManager()
+            widget = lm.threeDWidget(0) if lm.threeDViewCount else None
+            if widget is None:
+                raise ValueError("Choose a layout with a 3D view, then try again.")
+            view = widget.threeDView()
+            window = view.renderWindow()
+            renderer = window.GetRenderers().GetFirstRenderer()
+            self.planning.ui.targetsCollapsible.collapsed = False
+            with BusyCursor():
+                self.was_enabled = self.planning.ui.virtualfitCollapsible.enabled
+                self.original_checks = [toggle.checked for toggle in self.viewer.session_checks]
+                self.volume = session.volume_node
+                self.db = get_cur_db()
+                self.restore_settings(session.session.session.attrs.get(PLACEMENT))
+                self.overlay.clear()
+                self.coverage.discard()
+                self.coverage.display.remove_models()
+                self.coverage.positioning = True
+                self.load_region()
+                skin = get_skin_segmentation(self.volume)
+                if skin is None:
+                    skin = generate_skin_segmentation(self.volume)
+                if skin.GetParentTransformNode():
+                    raise ValueError("Use an untransformed skin surface.")
+                self.surface = Surface(skin.GetPolyData())
+                self.sample = self.region.points[:1].copy()
+                self.screen = session_screen(session, self.sample)
+                if not self.screen or not self.screen.shapes or not self.screen.air or not self.screen.orbits:
+                    raise ValueError("Load the registered ear, CT air and orbital masks.")
+                self.key = source_key(session, self.sample)
+                self.options = session.get_protocol().protocol.virtual_fit_options
+                wrapper = session.get_transducer()
+                self.stand = wrapper.transducer.transducer.get_standoff_transform_in_units("mm")
+                self.solid = HousingGeometry(self.screen, *_housing(session))
+                for node in (skin, wrapper.model_node, wrapper.body_model_node, wrapper.surface_model_node,
+                             wrapper.cloned_virtual_fit_model,
+                             self.viewer.target_shapes.model, *session.target_nodes):
+                    self.hide_original(node)
+                self.model("Skin", (.78, .79, .85), .24, False).SetAndObservePolyData(skin.GetPolyData())
+                self.model("Inside", (.20, .97, .48), .84)
+                self.model("Outside", (1., .43, .08), .68)
+                self.model("Envelope", (0., .84, 1.), .17)
+                self.model("Spots", (1., .94, .33), .45)
+                self.transform = vtk.vtkTransform()
+                self.body = vtk.vtkTransformPolyDataFilter()
+                self.body.SetInputData(wrapper.body_model_node.GetPolyData())
+                self.body.SetTransform(self.transform)
+                self.model("Array", (.22, .51, 1.), .86)
+                self.drag = SurfaceDrag(window.GetInteractor(), renderer, self.surface, self.stand,
+                                        self.changed, self.failed)
+                self.move.setChecked(True)
+                self.roll.setValue(0)
+                self.status.setText("Pick a point on the skin.")
+                self.open.hide()
+                self.box.show()
+                self.save.setEnabled(False)
+                self.planning.ui.virtualfitCollapsible.setEnabled(False)
+                self.refresh()
+                self.coverage.schedule()
+                lm.layoutChanged.connect(self.layout_changed)
+                self.layout_manager = lm
+                self.watched = (self.volume, self.viewer.overlay_nodes[1], self.viewer.draft_node,
+                                skin, wrapper.body_model_node)
+                self.initial_pose(session)
+                renderer.ResetCameraClippingRange()
+                self.choice.setFocus()
+        except Exception as exc:
+            self.stop()
+            slicer.util.errorDisplay(f"Could not begin positioning. {exc}")
+
+    def restore_settings(self, settings):
+        if not settings:
+            return
+        self.choice.setCurrentIndex(REGIONS.index(settings["region"]))
+        self.radius.setValue(settings["radius_mm"])
+        self.near.setValue(settings["near_mm"])
+        self.far.setValue(settings["far_mm"])
+        for spin, value in zip(self.widths, settings["diameters_ras_mm"]):
+            spin.setValue(value)
+        self.overlap.setValue(settings["overlap_percent"])
+
+    def initial_pose(self, session):
+        source = session.session.session
+        if PLACEMENT in source.attrs:
+            pose = np.diag([-1., -1., 1., 1.]) @ source.array_transform.matrix
+            base = pose @ np.linalg.inv(self.stand)
+            try:
+                hit = self.surface.pick(base[:3, 3]-base[:3, 2]*3, base[:3, 3]+base[:3, 2]*3)
+            except ValueError:
+                hit = None
+            if hit and np.linalg.norm(hit[0]-base[:3, 3]) < .1 and hit[1] @ base[:3, 2] > .999:
+                self.drag.move(hit[0], hit[1], base[:3, 1])
+                return
+        center = self.surface.points.mean(0)
+        direction = self.region.points.mean(0) - center
+        if np.linalg.norm(direction) > 1e-6:
+            try:
+                hit = self.surface.pick(center + direction / np.linalg.norm(direction)*350., center)
+            except ValueError:
+                hit = None
+            if hit:
+                up = [0., 0., 1.] if abs(hit[1][2]) < .98 else [0., 1., 0.]
+                self.drag.move(*hit, up)
+                return
+        self.models["Outside"].SetAndObservePolyData(region_mesh(self.region, slice(None)))
+
+    def toggle_drag(self, enabled):
+        if self.drag:
+            self.drag.enabled = enabled
+
+    def twist(self, value):
+        self.roll_label.setText(f"{value}°")
+        if self.drag:
+            self.drag.set_roll(value)
+
+    def change_region(self, *args):
+        if not self.drag:
+            return
+        self.region = None
+        try:
+            with BusyCursor():
+                self.load_region()
+            if self.pose is None:
+                self.models["Outside"].SetAndObservePolyData(region_mesh(self.region, slice(None)))
+            self.schedule()
+        except Exception as exc:
+            self.failed(str(exc))
+
+    def changed(self, pose):
+        self.pose = pose.copy()
+        self.schedule()
+
+    def failed(self, message):
+        self.pose = None
+        self.paint.stop()
+        self.check.stop()
+        self.save.setEnabled(False)
+        self.readout.setText("")
+        self.status.setText(message)
+        for key in ("Array", "Spots", "Envelope", "Inside", "Outside"):
+            self.models[key].GetDisplayNode().SetVisibility(False)
+
+    def schedule(self, *args):
+        if self.pose is None or self.region is None:
+            return
+        self.check.stop()
+        self.save.setEnabled(False)
+        self.models["Spots"].GetDisplayNode().SetVisibility(False)
+        self.status.setText("Updating placement…")
+        if not self.paint.isActive():
+            self.paint.start(35)
+
+    def limits(self):
+        return Envelope(self.radius.value, self.near.value, self.far.value)
+
+    def draw(self):
+        if self.pose is None or self.region is None:
+            return
+        try:
+            self.transform.SetMatrix(self.pose.ravel().tolist())
+            self.body.Update()
+            array = self.models["Array"]
+            array.SetAndObservePolyData(self.body.GetOutput())
+            array.GetDisplayNode().SetColor(.22, .51, 1.)
+            array.GetDisplayNode().SetVisibility(True)
+            limits = self.limits()
+            active = self.region.inside(self.pose, limits, self.options, self.screen.radius)
+            envelope = self.models["Envelope"]
+            envelope.SetAndObservePolyData(cylinder_mesh(limits, self.pose))
+            envelope.GetDisplayNode().SetVisibility(True)
+            for name, selected in (("Inside", active), ("Outside", ~active)):
+                node = self.models[name]
+                if selected.any():
+                    node.SetAndObservePolyData(region_mesh(self.region, selected))
+                node.GetDisplayNode().SetVisibility(bool(selected.any()))
+            self.drag.renderer.ResetCameraClippingRange()
+            self.readout.setText(f"{active.mean():.1%} of the selected region in range "
+                                 f"({active.sum():,} of {len(active):,} voxels). Steering only.")
+            if not active.any():
+                self.status.setText("Move the array until some of the region is in range.")
+                return
+            self.status.setText("Checking housing…")
+            self.check.start(250)
+        except Exception as exc:
+            self.readout.setText("")
+            self.status.setText(str(exc))
+            for name in ("Inside", "Outside", "Envelope"):
+                self.models[name].GetDisplayNode().SetVisibility(False)
+
+    def check_housing(self):
+        if self.pose is None or self.region is None or self.drag.dragging:
+            return
+        try:
+            if self.solid.overlaps(self.pose):
+                self.models["Array"].GetDisplayNode().SetColor(1., .15, .13)
+                self.status.setText("Housing intersects a no-pass region or covers an orbit. Move the array.")
+                return
+            self.status.setText("Save to check every candidate path against ears, CT air and orbits. "
+                                "Only passing targets will be saved in a new session.")
+            self.save.setEnabled(True)
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def checked_source(self):
+        session = self.coverage.action_session()
+        source = session.session.session
+        if (self.volume != session.volume_node or self.db is not get_cur_db()
+                or self.viewer.logic.subject.id != source.subject_id
+                or not self.available() or self.key != source_key(session, self.sample)):
+            raise ValueError("Session inputs changed. Reopen placement.")
+        current = PlacementRegion(*overlay_grid(self.viewer, self.choice.currentIndex))
+        if (self.region_index != self.choice.currentIndex
+                or not np.array_equal(current.matrix, self.region.matrix)
+                or not np.array_equal(current.ijk, self.region.ijk)):
+            raise ValueError("The overlay changed. Reopen placement.")
+        protocol = self.db.load_protocol(source.protocol_id)
+        _check_access(protocol)
+        array = self.db.load_transducer(source.transducer_id)
+        live = session.get_protocol().protocol
+        if (repr(protocol.virtual_fit_options) != repr(live.virtual_fit_options)
+                or repr(protocol.focal_pattern) != repr(live.focal_pattern)
+                or not np.array_equal(array.get_corners(units="mm"),
+                                      session.get_transducer().transducer.transducer.get_corners(units="mm"))
+                or not np.array_equal(array.get_standoff_transform_in_units("mm"), self.stand)):
+            raise ValueError("Protocol or transducer differs from the database. Reload the session.")
+        return source
+
+    def populate(self, *args):
+        if (not self.drag or self.drag.dragging or self.pose is None or self.region is None
+                or not self.save.enabled):
+            return
+        self.save.setEnabled(False)
+        try:
+            with BusyCursor():
+                source = self.checked_source()
+                limits = self.limits()
+                widths = [spin.value for spin in self.widths]
+                overlap = self.overlap.value
+                fill = self.region.distribute(self.pose, limits, self.options, self.screen,
+                                              self.solid, widths, overlap)
+                spots = ellipsoid_mesh(fill.points, widths)
+                saved = save_placement(self.db, source, self.pose, fill, self.region_index,
+                                       widths, overlap, limits)
+            self.saved = saved
+            self.open.setText(f"Open last saved session · {saved.id}")
+            self.open.show()
+            self.status.setText(f"Saved {len(fill.points)} targets with one shared, unapproved pose. "
+                                f"{fill.rejected} candidates excluded. Estimated ellipsoids cover "
+                                f"{fill.covered / fill.inside:.1%} of in-range voxels "
+                                f"({fill.covered / fill.total:.1%} of the selected region).")
+            self.models["Spots"].SetAndObservePolyData(spots)
+            self.models["Spots"].GetDisplayNode().SetVisibility(True)
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def check_open(self, saved, db, volume):
+        session = self.coverage.action_session()
+        subject = self.viewer.logic.subject
+        if (db is not get_cur_db() or volume != session.volume_node or subject is None
+                or subject.id != saved.subject_id or session.get_subject_id() != saved.subject_id
+                or session.get_session_id() != saved.attrs[PLACEMENT]["source_session"]):
+            raise ValueError("The active session changed. Open the saved placement from Data.")
+        record = db.load_session(subject, saved.id)
+        if (record.id != saved.id or record.subject_id != subject.id
+                or record.protocol_id != saved.protocol_id or record.volume_id != saved.volume_id
+                or record.transducer_id != saved.transducer_id
+                or record.attrs.get(PLACEMENT) != saved.attrs[PLACEMENT]):
+            raise ValueError("The saved session changed. Reopen it from Data.")
+        _check_access(db.load_protocol(record.protocol_id))
+
+    def open_saved(self, *args):
+        saved, db, volume = self.saved, self.db, self.volume
+        if not saved:
+            return
+        try:
+            self.check_open(saved, db, volume)
+            if not slicer.util.confirmYesNoDisplay(
+                    f"Open {saved.name}? This unloads the current session and discards its unsaved changes.",
+                    "Open saved placement"):
+                return
+            if self.saved is not saved or self.volume != volume:
+                raise ValueError("Placement closed or changed. Reopen the saved placement from Data.")
+            # A modal dialog processes scene, database and login changes.
+            self.check_open(saved, db, volume)
+            self.stop()
+            with BusyCursor():
+                self.check_open(saved, db, volume)
+                self.viewer.logic.load_session(saved.subject_id, saved.id)
+                loaded = self.viewer.logic.getParameterNode().loaded_session
+                if loaded is None or loaded.get_session_id() != saved.id:
+                    return
+                self.planning.updateInputOptions()
+                self.coverage.refresh()
+                self.coverage.mode = "single"
+                self.coverage.refresh()
+                combo = self.planning.algorithm_input_widget.inputs_dict["Target"].combo_box
+                node = loaded.target_nodes[0]
+                combo.setCurrentIndex(next(i for i in range(combo.count) if combo.itemData(i) == node))
+                self.planning.selectTargetByID(node.GetID())
+                self.planning.updateVirtualFitResultsTable()
+                fit = next(iter(get_virtual_fit_result_nodes(session_id=saved.id, target_id=node.GetName())))
+                self.planning.setCurrentVirtualFitSelection(fit)
+                self.planning.ui.virtualfitCollapsible.collapsed = False
+                self.planning.updateWorkflowControls()
+        except Exception as exc:
+            slicer.util.errorDisplay(f"Saved session {saved.id}. Could not display the first fit. {exc}")
+
+    def node_removed(self, node):
+        if self.volume is not None and (node in self.watched or node in self.models.values()):
+            self.stop()
+
+    def layout_changed(self, *args):
+        self.stop()
+
+    def cleanup(self):
+        self.viewer.session_bar.visibilityChanged.disconnect(self.refresh)
+        self.stop(closing=True)
+
+    def stop(self, *args, closing=False):
+        if self.volume is None:
+            return
+        self.volume = None
+        self.watched = ()
+        self.paint.stop()
+        self.check.stop()
+        if self.layout_manager:
+            self.layout_manager.layoutChanged.disconnect(self.layout_changed)
+            self.layout_manager = None
+        if self.drag:
+            self.drag.close()
+        self.drag = self.pose = self.region = self.saved = self.db = None
+        self.solid = self.screen = self.surface = self.body = self.transform = None
+        self.coverage.positioning = False
+        self.planning.ui.virtualfitCollapsible.setEnabled(self.was_enabled)
+        self.box.hide()
+        self.readout.setText("")
+        for node in self.models.values():
+            remove_spot_model(node)
+        self.models.clear()
+        if not closing and not slicer.mrmlScene.IsClosing():
+            for node in self.hidden:
+                if node.GetScene() and node.GetDisplayNode():
+                    node.GetDisplayNode().SetVisibility(True)
+            if self.viewer.session_pair:
+                for toggle, checked in zip(self.viewer.session_checks, self.original_checks):
+                    toggle.setChecked(checked)
+            self.overlay.refresh()
+            self.refresh()
+            self.coverage.schedule()
+        self.hidden.clear()

@@ -37,6 +37,7 @@ from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
 from OpenLIFULib.events import SlicerOpenLIFUEvents
 from OpenLIFULib.overlay_preview import OverlayPreview
 from OpenLIFULib.phantom_coverage import PhantomCoverage
+from OpenLIFULib.placement_tool import PlacementTool
 from OpenLIFULib.phantom_placement import filter_single_fits, single_fit_inputs
 from OpenLIFULib.guided_mode_util import GuidedWorkflowMixin
 from OpenLIFULib.skinseg import get_skin_segmentation, generate_skin_segmentation
@@ -243,6 +244,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         self.logic.call_on_chosen_virtual_fit_changed(localization.setVirtualFitResultForTracking)
         self.coverage = PhantomCoverage(self, localization)
         self.overlay_preview.on_change = self.coverage.schedule
+        self.placement_tool = PlacementTool(self)
         # ------------------------------------
 
         self.updateWorkflowControls()
@@ -252,6 +254,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         # Removing preview models fires NodeRemoved synchronously. Stop the scene
         # observers before the module registry and the localization UI disappear.
         self.removeObservers()
+        self.placement_tool.cleanup()
         self.overlay_preview.cleanup()
         self.coverage.stop_observing()
 
@@ -259,12 +262,14 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         """Called each time the user opens this module."""
         self.overlay_preview.refresh()
         self.coverage.set_active(True)
+        self.placement_tool.refresh()
         # Make sure parameter node exists and observed
         self.initializeParameterNode()
         self.updateWorkflowControls()
 
     def exit(self) -> None:
         """Called each time the user opens a different module."""
+        self.placement_tool.stop()
         self.overlay_preview.clear()
         self.coverage.discard()
         self.coverage.set_active(False)
@@ -275,6 +280,7 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
     def onSceneStartClose(self, caller, event) -> None:
         """Called just before the scene is closed."""
+        self.placement_tool.stop(closing=True)
         self.overlay_preview.clear()
         self.coverage.clear()
         # Parameter node will be reset, do not use it anymore
@@ -322,6 +328,8 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
 
     @vtk.calldata_type(vtk.VTK_OBJECT)
     def onNodeRemoved(self, caller, event, node : slicer.vtkMRMLNode) -> None:
+        if hasattr(self, "placement_tool"):
+            self.placement_tool.node_removed(node)
         if hasattr(self, "overlay_preview"):
             self.overlay_preview.node_removed(node)
 

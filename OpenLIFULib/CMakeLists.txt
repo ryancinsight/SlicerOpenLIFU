@@ -19,6 +19,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/steering_display.py
   OpenLIFULib/phantom_coverage.py
   OpenLIFULib/phantom_placement.py
+  OpenLIFULib/placement_tool.py
   OpenLIFULib/surface_drag.py
   OpenLIFULib/placement_session.py
   OpenLIFULib/placement_region.py

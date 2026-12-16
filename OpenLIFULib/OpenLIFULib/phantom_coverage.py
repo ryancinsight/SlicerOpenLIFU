@@ -8,6 +8,7 @@ import vtk
 
 from OpenLIFULib.coordinate_system_utils import get_xx2mm_scale_factor
 from OpenLIFULib.ear_review import EarReview
+from OpenLIFULib.placement_session import PLACEMENT
 from OpenLIFULib.ear_screen import NoPassingPose, SHAPES, session_screen
 from OpenLIFULib.overlay_preview import is_phantom
 from OpenLIFULib.phantom_placement import append_fit, pattern_points, propose, propose_reference, target_keys
@@ -87,7 +88,7 @@ class CoveragePanel:
         for name, value in zip(("Radius", "Min Z", "Max Z"), (20, 30, 110)):
             row.addWidget(qt.QLabel(name))
             spin = qt.QDoubleSpinBox()
-            spin.setDecimals(1)
+            spin.setDecimals(2)
             spin.setRange(0 if name == "Min Z" else 0.1, 500)
             spin.setValue(value)
             spin.setSuffix(" mm")
@@ -150,6 +151,7 @@ class PhantomCoverage:
         self.message = ""
         self.required = {}
         self.active = False
+        self.positioning = False
         self.in_localization = False
         self.display = SteeringDisplay(self.panels, self.schedule)
         for panel in self.panels:
@@ -603,7 +605,16 @@ class PhantomCoverage:
         if self.volume != session.volume_node:
             self.clear()
             self.volume = session.volume_node
+            saved = session.session.session.attrs.get(PLACEMENT)
             self.edit(None)
+            if isinstance(saved, dict):
+                try:
+                    limits = Envelope(*(float(saved[k]) for k in ("radius_mm", "near_mm", "far_mm")))
+                    if max(limits.radius, limits.far) <= 500:
+                        for spin, value in zip(self.panels[0].spins, (limits.radius, limits.near, limits.far)):
+                            spin.setValue(value)
+                except (KeyError, TypeError, ValueError):
+                    logging.warning("Unable to restore saved placement limits")
         old_mode = self.mode
         self.sync_scope(session)
         if self.mode != old_mode:
@@ -622,8 +633,8 @@ class PhantomCoverage:
                     for image in self.planning.overlay_preview.viewer.overlay_nodes:
                         self.watch(image, image.ImageDataModifiedEvent, image.TransformModifiedEvent,
                                    vtk.vtkCommand.ModifiedEvent)
-                self.ears.refresh(session, self.active and (self.group_fit or self.in_localization))
-                text = self.report(session)
+                self.ears.refresh(session, self.active and (self.group_fit or self.in_localization or self.positioning))
+                text = "Positioning on the skin." if self.positioning else self.report(session)
             except (ValueError, RuntimeError) as exc:
                 self.display.clear()
                 self.clear_rejection()
