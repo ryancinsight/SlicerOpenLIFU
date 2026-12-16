@@ -24,6 +24,53 @@ def fixture():
 
 
 class EarLandmarkTest(unittest.TestCase):
+    def test_head_profile_without_air_extends_to_far_edge(self):
+        from OpenLIFULib.ear_segmentation import _scalp
+
+        solid = np.full((80, 108, 108), 50., dtype=np.float32)
+        depth, _ = _scalp(solid, np.eye(4), np.array([0., 50., 52.]), np.eye(3))
+        np.testing.assert_allclose(depth, 75.)
+        air, _ = _scalp(solid - 1000, np.eye(4), np.array([0., 50., 52.]), np.eye(3))
+        np.testing.assert_allclose(air, 0.)
+
+    def test_seeded_native_segmentation_preserves_grid_and_air_gaps(self):
+        from OpenLIFULib.ear_segmentation import segment_ears
+
+        ct, affine = fixture()
+        original = ct.copy()
+        pair = find_ear_candidates(ct, affine)
+        labels = segment_ears(ct, affine, pair)
+        self.assertEqual(labels.shape, ct.shape)
+        for code, side in enumerate((-1, 1), 1):
+            for x, y, z in ((75, 0, 0), (36, 0, 0), (48, 8, -2)):
+                self.assertEqual(labels[85 + side * x, 31 + y, 28 + z], code)
+            self.assertEqual(labels[85 + side * 70, 31, 28], 0)
+        reverse = np.eye(4)
+        reverse[0, 0], reverse[0, 3] = -1, len(ct) - 1
+        flipped = segment_ears(ct[::-1], affine @ reverse, pair)
+        np.testing.assert_array_equal(labels, flipped[::-1])
+        np.testing.assert_array_equal(ct, original)
+        with self.assertRaisesRegex(ValueError, "order"):
+            segment_ears(ct, affine, pair[::-1])
+        ct[:15] = -1024
+        with self.assertRaisesRegex(ValueError, "outer"):
+            segment_ears(ct, affine, pair)
+        pair[0].outer = None
+        with self.assertRaisesRegex(ValueError, "Both outer"):
+            segment_ears(ct, affine, pair)
+
+    def test_union_only_adds_same_side_voxels(self):
+        from OpenLIFULib.ear_segmentation import include_mr
+
+        ct = np.array([[[1, 0, 0, 0, 2]]], dtype=np.uint8)
+        mr = np.array([[[0, 1, 0, 2, 0]]], dtype=np.uint8)
+        np.testing.assert_array_equal(include_mr(ct, mr), [[[1, 1, 0, 2, 2]]])
+        self.assertEqual(ct.sum(), 3)
+        self.assertEqual(mr.sum(), 3)
+        for bad in (mr[..., :-1], ct[..., ::-1], mr * 2, np.zeros_like(mr)):
+            with self.assertRaises(ValueError):
+                include_mr(ct, bad)
+
     def test_find_both_sides_without_prior_masks(self):
         ct, affine = fixture()
         original = ct.copy()
