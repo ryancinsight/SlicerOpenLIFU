@@ -2895,7 +2895,8 @@ class OpenLIFUTransducerLocalizationWidget(ScriptedLoadableModuleWidget, VTKObse
 
     def setVirtualFitResultForTracking(self, vf_result: Optional[vtkMRMLTransformNode]):
 
-        if self._running_wizard:
+        # The last preview removals may arrive after Slicer unregisters Pre-Planning.
+        if self._running_wizard or not hasattr(slicer.modules, "OpenLIFUPrePlanningWidget"):
             return
         # If there is a virtual fit result selected in the pre-planning module
         if vf_result:
