@@ -42,7 +42,7 @@ from OpenLIFULib.util import (
 )
 from OpenLIFULib.notifications import notify
 from OpenLIFULib.phantom_simulation import (
-    planner_analysis_table, prepare_phantom_protocol, select_matching_phantom_target,
+    PhantomVolumeViews, planner_analysis_table, prepare_phantom_protocol, select_matching_phantom_target,
 )
 
 # These imports are deferred at runtime using openlifu_lz,
@@ -195,6 +195,8 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     def cleanup(self) -> None:
         """Called when the application closes and the module widget is destroyed."""
         self.removeObservers()
+        if self.logic:
+            self.logic.phantom_views.close(unloading=not hasattr(slicer.modules, "volumerendering"))
 
     def enter(self) -> None:
         """Called each time the user opens this module."""
@@ -215,6 +217,7 @@ class OpenLIFUSonicationPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     def onSceneStartClose(self, caller, event) -> None:
         """Called just before the scene is closed."""
         # Parameter node will be reset, do not use it anymore
+        self.logic.phantom_views.close()
         self.setParameterNode(None)
 
     def onSceneEndClose(self, caller, event) -> None:
@@ -735,6 +738,7 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
     def __init__(self) -> None:
         """Called when the logic class is instantiated. Can be used for initializing member variables."""
         ScriptedLoadableModuleLogic.__init__(self)
+        self.phantom_views = PhantomVolumeViews()
 
     def getParameterNode(self):
         return OpenLIFUSonicationPlannerParameterNode(super().getParameterNode())
@@ -794,6 +798,9 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
                 continue
             view_node.SetRaycastTechnique(slicer.vtkMRMLViewNode.MaximumIntensityProjection)
         
+        session = get_openlifu_data_parameter_node().loaded_session
+        if session is not None and session.session.session.attrs.get("phantom") is True:
+            self.phantom_views.show(slicer.app.layoutManager())
         displayNode.SetVisibility(True)
         scalar_opacity_mapping = displayNode.GetVolumePropertyNode().GetVolumeProperty().GetScalarOpacity()
         scalar_opacity_mapping.RemoveAllPoints()
@@ -813,6 +820,7 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
         """
         pnp = self.get_pnp()
         if pnp is None:
+            self.phantom_views.close()
             return
 
         # --- 3D View Logic (Volume Rendering) ---
@@ -820,6 +828,7 @@ class OpenLIFUSonicationPlannerLogic(ScriptedLoadableModuleLogic):
         displayNode = volRenLogic.GetFirstVolumeRenderingDisplayNode(pnp)
         if displayNode:
             displayNode.SetVisibility(False)
+        self.phantom_views.close()
             
         # --- 2D Slice View Logic (Surgical Foreground Clearing) ---
         # Iterate through each slice view to check its state before modifying it.

@@ -10,6 +10,56 @@ from openlifu.sim import SimSetup
 from OpenLIFULib.phantom_simulation import prepare_phantom_protocol, select_matching_phantom_target
 
 
+class PhantomVolumeViewsTest(unittest.TestCase):
+    def test_render_hooks_follow_layout_and_respect_custom_passes(self):
+        import vtk
+        from OpenLIFULib.phantom_simulation import PhantomVolumeViews
+
+        connections = []
+        renderers = [vtk.vtkRenderer(), vtk.vtkRenderer()]
+        custom = vtk.vtkRenderStepsPass()
+        renderers[1].SetPass(custom)
+
+        def widget(i):
+            collection = SimpleNamespace(GetFirstRenderer=lambda: renderers[i])
+            window = SimpleNamespace(GetRenderers=lambda: collection)
+            view = SimpleNamespace(renderWindow=lambda: window)
+            return SimpleNamespace(threeDView=lambda: view)
+
+        manager = SimpleNamespace(threeDViewCount=1, threeDWidget=widget,
+                                  connect=lambda signal, fn: connections.append(fn),
+                                  disconnect=lambda signal, fn: connections.remove(fn))
+        views = PhantomVolumeViews()
+        self.addCleanup(views.close)
+        views.show(manager)
+        views.show(manager)
+        self.assertEqual(len(connections), 1)
+        self.assertEqual(len(views.bindings), 1)
+        manager.threeDViewCount = 2
+        connections[0](1)
+        self.assertEqual(len(views.bindings), 2)
+        for renderer in renderers:
+            renderer.InvokeEvent(vtk.vtkCommand.StartEvent)
+        self.assertTrue(renderers[0].GetPass().IsA("vtkRenderStepsPass"))
+        self.assertEqual(renderers[1].GetPass(), custom)
+        views.close()
+        self.assertFalse(connections)
+        renderers[0].InvokeEvent(vtk.vtkCommand.StartEvent)
+        self.assertIsNone(renderers[0].GetPass())
+        self.assertEqual(renderers[1].GetPass(), custom)
+
+        # On application teardown the last frame must still use ordered passes,
+        # but the Python callback must be disconnected.
+        views.show(manager)
+        renderers[0].InvokeEvent(vtk.vtkCommand.StartEvent)
+        views.close(unloading=True)
+        self.assertTrue(renderers[0].GetPass().IsA("vtkRenderStepsPass"))
+        renderers[0].SetPass(None)
+        renderers[0].InvokeEvent(vtk.vtkCommand.StartEvent)
+        self.assertIsNone(renderers[0].GetPass())
+        self.assertFalse(connections)
+
+
 class PhantomAnalysisTest(unittest.TestCase):
     def setUp(self):
         import pandas as pd

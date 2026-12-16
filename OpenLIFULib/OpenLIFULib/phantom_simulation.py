@@ -5,6 +5,61 @@ import math
 import numpy as np
 
 
+class PhantomVolumeViews:
+    """Keep VTK's volume and translucent surface passes separate for the pressure preview."""
+
+    def __init__(self):
+        self.manager = None
+        self.bindings = []
+
+    def show(self, manager):
+        if self.manager is not manager:
+            self.close()
+            self.manager = manager
+            manager.connect("layoutChanged(int)", self.update)
+        self.update()
+
+    def update(self, *args):
+        import vtk
+
+        if self.manager is None:
+            return
+        for i in range(self.manager.threeDViewCount):
+            view = self.manager.threeDWidget(i).threeDView()
+            renderer = view.renderWindow().GetRenderers().GetFirstRenderer()
+            if renderer is None or any(ref.Get() == renderer for ref, _, _ in self.bindings):
+                continue
+            # Slicer can reset the renderer's pass on a view update. Supply the
+            # standard ordered passes at render time, leaving custom passes alone.
+            # Mixing volume rendering with depth peeling leaks the pass on exit
+            # in the bundled VTK when a translucent model is also present.
+            steps = vtk.vtkRenderStepsPass()
+
+            def before_render(source, event, steps=steps):
+                if source.GetPass() is None:
+                    source.SetPass(steps)
+
+            ref = vtk.vtkWeakReference()
+            ref.Set(renderer)
+            tag = renderer.AddObserver(vtk.vtkCommand.StartEvent, before_render)
+            self.bindings.append((ref, tag, steps))
+
+    def close(self, *, unloading=False):
+        if self.manager is not None:
+            self.manager.disconnect("layoutChanged(int)", self.update)
+            self.manager = None
+        for ref, tag, steps in self.bindings:
+            renderer = ref.Get()
+            if renderer is not None:
+                renderer.RemoveObserver(tag)
+                # A final frame may render after module unload, when the volume
+                # rendering module is already gone. Leave the owned pass on
+                # the renderer for that frame, with no Python callbacks.
+                if not unloading and renderer.GetPass() == steps:
+                    renderer.SetPass(None)
+        self.bindings.clear()
+
+
 def planner_analysis_table(analysis, params):
     """Expose unavailable phantom estimates instead of giving them a green check."""
     table = analysis.to_table()
