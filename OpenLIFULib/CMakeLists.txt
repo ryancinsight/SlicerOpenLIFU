@@ -11,6 +11,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/lazyimport.py
   OpenLIFULib/parameter_node_utils.py
   OpenLIFULib/registered_overlay.py
+  OpenLIFULib/rejected_sites.py
   OpenLIFULib/overlay_sampling.py
   OpenLIFULib/steering_geometry.py
   OpenLIFULib/steering_display.py
