@@ -19,6 +19,7 @@ set(MODULE_PYTHON_SCRIPTS
   OpenLIFULib/phantom_coverage.py
   OpenLIFULib/phantom_placement.py
   OpenLIFULib/ear_screen.py
+  OpenLIFULib/housing_geometry.py
   OpenLIFULib/ear_landmarks.py
   OpenLIFULib/ear_segmentation.py
   OpenLIFULib/ct_air.py
