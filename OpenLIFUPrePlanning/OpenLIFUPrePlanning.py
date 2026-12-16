@@ -37,6 +37,7 @@ from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
 from OpenLIFULib.events import SlicerOpenLIFUEvents
 from OpenLIFULib.overlay_preview import OverlayPreview
 from OpenLIFULib.phantom_coverage import PhantomCoverage
+from OpenLIFULib.placement_session import PLACEMENT
 from OpenLIFULib.placement_tool import PlacementTool
 from OpenLIFULib.phantom_placement import filter_single_fits, single_fit_inputs
 from OpenLIFULib.guided_mode_util import GuidedWorkflowMixin
@@ -696,6 +697,12 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
         session = get_openlifu_data_parameter_node().loaded_session
         session_id = None if session is None else session.get_session_id()
 
+        placement = getattr(self, "placement_tool", None)
+        hint = placement.workflow_hint() if placement else None
+        if hint:
+            self.workflow_controls.can_proceed = False
+            self.workflow_controls.status_text = hint
+            return
         if session is None:
             self.workflow_controls.can_proceed = False
             self.workflow_controls.status_text = "If you are seeing this, guided mode is being run out of order! Load a session to proceed."
@@ -710,7 +717,12 @@ class OpenLIFUPrePlanningWidget(ScriptedLoadableModuleWidget, VTKObservationMixi
             self.workflow_controls.status_text = "Run a virtual fit result for a target to proceed."
         elif not self.logic.get_approved_target_ids():
             self.workflow_controls.can_proceed = False
-            self.workflow_controls.status_text = "A virtual fit result needs to be approved for a target to proceed."
+            if session is not None and PLACEMENT in session.session.session.attrs:
+                self.workflow_controls.status_text = (
+                    "Fits already exist. Choose Selected target, review its fit and approve it to proceed. "
+                    "Approval applies only to that target.")
+            else:
+                self.workflow_controls.status_text = "A virtual fit result needs to be approved for a target to proceed."
         else:
             self.workflow_controls.can_proceed = True
             self.workflow_controls.status_text = "Approved virtual fit result detected, proceed to the next step."

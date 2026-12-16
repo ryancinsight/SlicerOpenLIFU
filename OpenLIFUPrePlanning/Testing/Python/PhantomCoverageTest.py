@@ -122,6 +122,19 @@ class PhantomCoverageTest(unittest.TestCase):
         self.assertTrue(c.scope_row.isHidden())
         self.assertFalse(ui.virtualFitResultsOptions.isHidden())
 
+    def test_saved_placement_opens_for_review_with_optional_refit(self):
+        from OpenLIFULib.placement_session import PLACEMENT
+        self.session.session.session.attrs[PLACEMENT] = {}
+        c = self.controller
+        c.sync_scope(self.session)
+        self.assertEqual(c.mode, "single")
+        ui = c.planning.ui
+        self.assertFalse(ui.virtualFitResultsOptions.isHidden())
+        self.assertIn("replaces", ui.virtualfitButton.text)
+        c.mode = "preview"
+        c.sync_scope(self.session)
+        self.assertTrue(c.group_fit)
+
     def test_single_water_controls_and_pressure_change_clear_proposals(self):
         c = self.controller
         self.display()

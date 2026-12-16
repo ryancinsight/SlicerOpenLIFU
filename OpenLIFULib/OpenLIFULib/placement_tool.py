@@ -133,6 +133,13 @@ class PlacementTool:
         self.check.timeout.connect(self.check_housing)
         self.viewer.session_bar.visibilityChanged.connect(self.refresh)
 
+    def workflow_hint(self):
+        if self.volume is None:
+            return None
+        if self.saved is not None:
+            return "Open the last saved fit for review. No new auto-fit is needed."
+        return "Save placement and populate targets to create a separate session with virtual fits."
+
     def available(self):
         session = self.viewer.logic.getParameterNode().loaded_session
         return bool(is_phantom(session) and registered_phantom(session)
@@ -185,6 +192,7 @@ class PlacementTool:
             self.planning.ui.targetsCollapsible.collapsed = False
             with BusyCursor():
                 self.was_enabled = self.planning.ui.virtualfitCollapsible.enabled
+                self.was_collapsed = self.planning.ui.virtualfitCollapsible.collapsed
                 self.original_checks = [toggle.checked for toggle in self.viewer.session_checks]
                 self.volume = session.volume_node
                 self.db = get_cur_db()
@@ -244,7 +252,9 @@ class PlacementTool:
                 self.open.hide()
                 self.box.show()
                 self.save.setEnabled(False)
+                self.planning.ui.virtualfitCollapsible.collapsed = True
                 self.planning.ui.virtualfitCollapsible.setEnabled(False)
+                self.planning.updateWorkflowControls()
                 self.refresh()
                 self.coverage.schedule()
                 lm.layoutChanged.connect(self.layout_changed)
@@ -451,8 +461,9 @@ class PlacementTool:
                 saved = save_placement(self.db, source, self.pose, fill, self.region_index,
                                        widths, overlap, limits)
             self.saved = saved
-            self.open.setText(f"Open last saved session · {saved.id}")
+            self.open.setText(f"Open last saved fit for review · {saved.id}")
             self.open.show()
+            self.planning.updateWorkflowControls()
             self.status.setText(f"Saved {len(fill.points)} targets with one shared, unapproved pose. "
                                 f"{fill.rejected} candidates excluded. Estimated ellipsoids cover "
                                 f"{fill.covered / fill.inside:.1%} of in-range voxels "
@@ -509,6 +520,7 @@ class PlacementTool:
                 self.planning.updateVirtualFitResultsTable()
                 fit = next(iter(get_virtual_fit_result_nodes(session_id=saved.id, target_id=node.GetName())))
                 self.planning.setCurrentVirtualFitSelection(fit)
+                self.planning.ui.targetsCollapsible.collapsed = True
                 self.planning.ui.virtualfitCollapsible.collapsed = False
                 self.planning.updateWorkflowControls()
         except Exception as exc:
@@ -554,6 +566,8 @@ class PlacementTool:
             if self.viewer.session_pair:
                 for toggle, checked in zip(self.viewer.session_checks, self.original_checks):
                     toggle.setChecked(checked)
+            self.planning.ui.virtualfitCollapsible.collapsed = self.was_collapsed
+            self.planning.updateWorkflowControls()
             self.overlay.refresh()
             self.refresh()
             self.coverage.schedule()

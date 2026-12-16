@@ -223,6 +223,7 @@ class PhantomCoverage:
         ui = self.planning.ui
         target = self.planning.algorithm_input_widget.inputs_dict["Target"]
         options = []
+        saved = session is not None and PLACEMENT in session.session.session.attrs
         if session is not None:
             count = len(get_target_candidates())
             preview = self.planning.overlay_preview
@@ -235,7 +236,7 @@ class PhantomCoverage:
             if self.planning._vf_interaction_in_progress:
                 self.mode = "single"
             if self.mode not in dict(options):
-                self.mode = options[0][0] if len(options) > 1 else None
+                self.mode = "single" if saved else (options[0][0] if len(options) > 1 else None)
         else:
             self.mode = None
         previous = self.scope.blockSignals(True)
@@ -251,7 +252,8 @@ class PhantomCoverage:
         for widget in (target.combo_box, target.label, ui.virtualFitResultsOptions):
             widget.setVisible(not group)
         ui.virtualfitButton.setVisible(self.mode != "preview")
-        ui.virtualfitButton.setText("Run auto-fitting for all targets" if group else self.single_text)
+        single = "Re-fit selected target (replaces its fits)" if saved else self.single_text
+        ui.virtualfitButton.setText("Run auto-fitting for all targets" if group else single)
         self.find.setVisible(self.mode == "preview")
         if group:
             ui.virtualfitButton.setToolTip(self.find.toolTip)
