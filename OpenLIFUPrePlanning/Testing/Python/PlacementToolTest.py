@@ -15,6 +15,8 @@ class PlacementToolTest(unittest.TestCase):
     def setUp(self):
         t = self.tool = module.PlacementTool.__new__(module.PlacementTool)
         t.planning = MagicMock()
+        t.job = None
+        t.direct, t.auto, t.step, t.controls, t.move = (MagicMock() for _ in range(5))
         t.save = MagicMock(enabled=False)
         t.save.setEnabled.side_effect = lambda value: setattr(t.save, "enabled", value)
         t.status, t.readout, t.open = MagicMock(), MagicMock(), MagicMock()
@@ -205,6 +207,68 @@ class PlacementToolTest(unittest.TestCase):
             self.assertIn("session changed", app.util.errorDisplay.call_args.args[0])
             t.stop.assert_not_called()
             t.viewer.logic.load_session.assert_not_called()
+
+    def start_search(self, t):
+        t.water, t.stand, t.surface = True, np.eye(4), object()
+        t.checked_source, t.limits = MagicMock(), MagicMock(return_value="water")
+        t.pose = np.eye(4)
+        t.move.checked = True
+        def run():
+            yield "Progress"
+            return "result"
+        with patch.object(module, "optimize", return_value=run()):
+            t.toggle_search()
+        self.assertFalse(t.drag.enabled)
+        t.advance()
+        self.assertEqual(t.status.setText.call_args.args, ("Progress",))
+
+    def test_search_cancel_restores_inputs_without_writes(self):
+        t = self.tool
+        self.start_search(t)
+        t.show_result = MagicMock()
+        with patch.object(module, "save_placement") as save:
+            t.populate()
+            t.toggle_search()
+            t.advance()
+            save.assert_not_called()
+        t.show_result.assert_not_called()
+        self.assertTrue(t.drag.enabled)
+        t.controls.setEnabled.assert_called_with(True)
+        self.assertIsNone(t.job)
+
+    def test_search_revalidates_source_and_inputs(self):
+        t = self.tool
+        self.start_search(t)
+        t.show_result = MagicMock()
+        t.overlap.value = 55.
+        t.advance()
+        t.show_result.assert_not_called()
+        self.assertIn("inputs changed", t.status.setText.call_args.args[0])
+        self.start_search(t)
+        t.checked_source.side_effect = ValueError("Masks changed")
+        t.advance()
+        t.show_result.assert_not_called()
+        self.assertIn("Masks changed", t.status.setText.call_args.args[0])
+        self.start_search(t)
+        t.advance()
+        t.show_result.assert_called_once_with("result")
+
+    def test_result_preserves_exact_orientation_and_only_previews(self):
+        t = self.tool
+        t.stand = np.eye(4)
+        t.stand[2, 3] = -3.
+        t.roll = MagicMock()
+        t.inputs = (1, None, (8., 8., 11.25))
+        t.pose = np.eye(4)
+        pose = module.contact_pose([1., 0., 3.], [0., 0., 1.], [0., 1., 0.], 42.35, t.stand)
+        fill = Fill(np.array([[0., 0., 60.]]), 2, 100, 85, 74)
+        with patch.object(module, "save_placement") as save:
+            t.show_result(Obj(pose=pose, fill=fill, sampled=10, detailed=3, baseline=60))
+            save.assert_not_called()
+        roll = t.roll.setValue.call_args.args[0]
+        self.assertEqual(roll, 42)
+        np.testing.assert_allclose(module.contact_pose(*t.drag.move.call_args.args, roll, t.stand), pose, atol=1e-8)
+        self.assertIn("74.0%", t.status.setText.call_args.args[0])
 
     def test_protocol_access_matches_data(self):
         protocol = Obj(allowed_roles=["operator"])

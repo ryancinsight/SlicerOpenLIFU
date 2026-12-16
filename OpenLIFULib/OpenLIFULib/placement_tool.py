@@ -9,7 +9,8 @@ from OpenLIFULib.ellipsoid_display import ellipsoid_mesh, remove_spot_model
 from OpenLIFULib.housing_geometry import HousingGeometry
 from OpenLIFULib.overlay_preview import is_phantom, overlay_grid
 from OpenLIFULib.phantom_placement import _housing, source_key
-from OpenLIFULib.placement_region import PlacementRegion, Surface
+from OpenLIFULib.placement_region import PlacementRegion, Surface, contact_pose
+from OpenLIFULib.placement_search import optimize
 from OpenLIFULib.placement_session import PLACEMENT, REGIONS, save_placement
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
 from OpenLIFULib.steering_display import envelope_mesh, make_model
@@ -57,6 +58,7 @@ class PlacementTool:
         self.hidden = []
         self.watched = ()
         self.layout_manager = None
+        self.job = None
         self.start = qt.QPushButton("Position transducer first…")
         self.shortcut = qt.QPushButton("Position transducer first…")
         self.box = qt.QWidget()
@@ -64,6 +66,11 @@ class PlacementTool:
         parent.insertWidget(0, self.start)
         parent.insertWidget(1, self.box)
         planning.ui.permissionsWidget2.layout().insertWidget(0, self.shortcut)
+        self.direct = qt.QPushButton("Auto-fit Expansion · 0.8 MPa")
+        self.direct.setToolTip("Search skin position and roll for coverage after exclusions. Preview only.")
+        planning.ui.permissionsWidget2.layout().insertWidget(0, self.direct)
+        self.direct.hide()
+        self.direct.clicked.connect(self.expansion_fit)
         self.start.clicked.connect(self.begin)
         self.shortcut.clicked.connect(self.begin)
         self.box.hide()
@@ -116,6 +123,13 @@ class PlacementTool:
         self.save.setToolTip("Write a separate session. Existing targets, fits and approvals stay in the original.")
         self.save.clicked.connect(self.populate)
         layout.addWidget(self.save)
+        self.auto = qt.QPushButton("Auto-fit overlay · position and rotation")
+        self.auto.setToolTip("Compare sampled placements at the selected water contour. No approvals or writes.")
+        self.auto.clicked.connect(self.toggle_search)
+        panel.addWidget(self.auto)
+        self.step = qt.QTimer(self.box)
+        self.step.setSingleShot(True)
+        self.step.timeout.connect(self.advance)
         self.status = qt.QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(qt.Qt.PlainText)
@@ -156,6 +170,8 @@ class PlacementTool:
         visible = available and self.volume is None
         self.start.setVisible(visible)
         self.shortcut.setVisible(visible)
+        source = self.viewer.logic.getParameterNode().loaded_session if visible else None
+        self.direct.setVisible(bool(source and source.session.session.transducer_id == "openlifu_2x155"))
 
     def model(self, key, color, opacity, slices=True):
         node = make_model("Placement · " + key, color, opacity)
@@ -197,6 +213,7 @@ class PlacementTool:
                 self.volume = session.volume_node
                 self.db = get_cur_db()
                 self.water = self.coverage.water
+                self.auto.setVisible(self.water)
                 self.geometry.setVisible(not self.water)
                 self.pressure.setVisible(self.water)
                 if self.water:
@@ -415,6 +432,113 @@ class PlacementTool:
         except Exception as exc:
             self.status.setText(str(exc))
 
+    def expansion_fit(self, *args):
+        if self.volume is not None or not self.available():
+            return
+        self.coverage.refresh()
+        if not self.coverage.water:
+            return
+        self.begin()
+        if not self.drag or not self.water:
+            return
+        self.choice.setCurrentIndex(1)
+        self.pressure.setValue(.8)
+        self.toggle_search()
+
+    def search_settings(self):
+        return (self.choice.currentIndex, self.limits(), tuple(w.value for w in self.widths),
+                self.overlap.value, None if self.pose is None else tuple(self.pose.flat))
+
+    def toggle_search(self, *args):
+        if self.job is not None:
+            self.end_search()
+            self.schedule()
+            self.status.setText("Search cancelled. Original placement retained.")
+            return
+        if not self.drag or self.drag.dragging or not self.water or self.region is None:
+            return
+        try:
+            self.checked_source()
+            self.inputs = self.search_settings()
+            _, limits, widths, overlap, _ = self.inputs
+            self.job = optimize(self.surface, self.region, self.screen, self.solid, self.stand,
+                                limits, self.options, widths, overlap, self.pose)
+            self.paint.stop()
+            self.check.stop()
+            self.save.setEnabled(False)
+            self.controls.setEnabled(False)
+            self.open.setEnabled(False)
+            self.drag.enabled = False
+            self.auto.setText("Cancel overlay search")
+            self.status.setText("Searching skin contacts and rotations…")
+            self.step.start(1)
+        except Exception as exc:
+            self.end_search()
+            self.status.setText(str(exc))
+
+    def end_search(self):
+        if self.job is not None:
+            self.step.stop()
+            self.job.close()
+            self.job = None
+            self.controls.setEnabled(True)
+            self.open.setEnabled(True)
+            self.auto.setText("Auto-fit overlay · position and rotation")
+            if self.drag:
+                self.drag.enabled = self.move.checked
+
+    def advance(self):
+        if self.job is None:
+            return
+        try:
+            try:
+                message = next(self.job)
+            except StopIteration as done:
+                result = done.value
+            else:
+                self.status.setText(message)
+                self.step.start(1)
+                return
+            self.end_search()
+            self.checked_source()
+            if self.inputs != self.search_settings():
+                raise ValueError("Placement inputs changed. Search again.")
+            self.show_result(result)
+        except Exception as exc:
+            self.end_search()
+            self.status.setText(f"Search stopped. {exc}")
+
+    def show_result(self, result):
+        # Display roll relative to the superior tangent. Keep the sub-degree
+        # remainder in the tangent so the next slider move cannot jump.
+        base = result.pose @ np.linalg.inv(self.stand)
+        x, y, z, point = base[:3].T
+        up = [0., 0., 1.] if abs(z[2]) < .98 else [0., 1., 0.]
+        zero = contact_pose(point, z, up, 0., np.eye(4))
+        roll = int(round(np.degrees(np.arctan2(x @ zero[:3, 1], x @ zero[:3, 0]))))
+        self.drag.contact = None
+        self.roll.setValue(roll)
+        self.drag.set_roll(roll)
+        angle = np.deg2rad(roll)
+        self.drag.move(point, z, np.sin(angle)*x + np.cos(angle)*y)
+        self.changed(result.pose)
+        self.paint.stop()
+        self.draw()
+        if not self.check.isActive():
+            return
+        self.check.stop()
+        self.check_housing()
+        if not self.save.enabled:
+            return
+        fill = result.fill
+        self.models["Spots"].SetAndObservePolyData(ellipsoid_mesh(fill.points, self.inputs[2]))
+        self.models["Spots"].GetDisplayNode().SetVisibility(True)
+        self.status.setText(
+            f"Best tested placement · {result.sampled:,} poses sampled, {result.detailed} detailed checks. "
+            f"Estimated overlay coverage {fill.covered/fill.total:.1%} "
+            f"(starting pose {result.baseline/fill.total:.1%}). "
+            f"{len(fill.points)} targets after exclusions. Save to create a separate session.")
+
     def checked_source(self):
         session = self.coverage.action_session()
         source = session.session.session
@@ -445,7 +569,7 @@ class PlacementTool:
         return source
 
     def populate(self, *args):
-        if (not self.drag or self.drag.dragging or self.pose is None or self.region is None
+        if (self.job is not None or not self.drag or self.drag.dragging or self.pose is None or self.region is None
                 or not self.save.enabled):
             return
         self.save.setEnabled(False)
@@ -540,6 +664,7 @@ class PlacementTool:
     def stop(self, *args, closing=False):
         if self.volume is None:
             return
+        self.end_search()
         self.volume = None
         self.watched = ()
         self.paint.stop()
