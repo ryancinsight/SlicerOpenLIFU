@@ -157,7 +157,8 @@ class EarScreen:
     spoke offset. A separating projection proves disjointness. With a limited
     set of directions some disjoint shapes can still be rejected.
     """
-    def __init__(self, boxes, body_bounds, aperture, points, radius, *, air=None, orbits=None):
+    def __init__(self, boxes, body_bounds, aperture, points, radius, *, air=None, orbits=None,
+                 spokes=None, center=True):
         if (air is not None or orbits is not None) and not (
                 isinstance(air, AirVoxels) and isinstance(orbits, OrbitalVoxels)
                 and air.labels.shape == orbits.labels.shape and np.array_equal(air.affine, orbits.affine)):
@@ -168,6 +169,7 @@ class EarScreen:
         self.aperture = np.asarray(aperture, dtype=float)
         self.points = np.asarray(points, dtype=float)
         self.radius = float(radius)
+        self.spokes, self.center = spokes, center
         for cloud in (self.aperture, self.points):
             if cloud.ndim != 2 or cloud.shape[1] != 3 or not len(cloud) or not np.isfinite(cloud).all():
                 raise ValueError("Missing aperture or target coordinates for the ear screen.")
@@ -178,9 +180,21 @@ class EarScreen:
         self.body = _corners((np.minimum(bounds[0], self.aperture.min(axis=0)),
                               np.maximum(bounds[1], self.aperture.max(axis=0))))
         geometry = self.shapes.key if self.shapes else tuple(boxes.flat)
-        self.key = (geometry, tuple(self.body.flat), tuple(self.aperture.flat), self.radius)
+        self.key = (geometry, tuple(self.body.flat), tuple(self.aperture.flat), self.radius, spokes, center)
         if self.air:
             self.key += (air.key, orbits.key)
+
+    def foci(self, xyz):
+        """Discrete commands in array mm, with a separate tilted frame at each target."""
+        if not self.radius and not self.spokes and self.center:
+            return xyz[:, None, :]
+        if (not isinstance(self.spokes, int) or not isinstance(self.center, bool)
+                or self.spokes < 1 or self.spokes + self.center > 16 or self.radius <= 0):
+            raise ValueError("Need a complete Wheel pattern for individual path checks.")
+        from OpenLIFULib.pressure_envelope import wheel_offsets
+        points = [xyz] if self.center else []
+        points.extend(xyz + offset for offset in wheel_offsets(xyz, self.radius, self.spokes))
+        return np.stack(points, axis=1)
 
     def conflicts(self, pose):
         """Rows for ears and optional air and orbits. Columns for housing and paths."""
@@ -326,8 +340,10 @@ def session_screen(session, points, *, wrapper=None, protocol=None):
     if type(pattern) is Wheel and pattern.distance_units == "mm":
         pattern.get_targets(Point(position=[0, 0, 1]))
         radius = pattern.spoke_radius
+        spokes, center = pattern.num_spokes, pattern.center
     elif type(pattern) is SinglePoint:
         radius = 0.
+        spokes, center = 0, True
     else:
         raise ValueError("Ear screening requires SinglePoint or a Wheel in mm.")
     corners = np.asarray(array.get_corners(units="mm"))
@@ -335,4 +351,4 @@ def session_screen(session, points, *, wrapper=None, protocol=None):
         raise ValueError("Invalid aperture corners.")
     air, orbits = registered_regions(session)
     return EarScreen(geometry, bounds, corners.transpose(0, 2, 1).reshape(-1, 3), points, radius,
-                     air=air, orbits=orbits)
+                     air=air, orbits=orbits, spokes=spokes, center=center)
