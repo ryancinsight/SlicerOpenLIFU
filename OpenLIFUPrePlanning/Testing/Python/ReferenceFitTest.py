@@ -26,9 +26,10 @@ class ReferenceFitTest(unittest.TestCase):
         labels[5, 40, 40], labels[55, 40, 40] = 1, 2
         eyes = OrbitalVoxels(labels, grid, [0., 1., 0.])
         self.body = trimesh.creation.box([4., 4., 4.])
-        self.screen = EarScreen(ears, self.body.bounds, [[-1, -1, 0], [1, 1, 0]],
+        face = [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]]
+        self.screen = EarScreen(ears, self.body.bounds, face,
                                 [[0, 0, 40], [10, 0, 40], [19.5, 0, 50], [0, 0, 50]], 1.,
-                                air=air, orbits=eyes)
+                                air=air, orbits=eyes, spokes=4)
 
     def find(self):
         return find_reference(self.screen, [np.eye(4)], np.eye(4), self.body.vertices,

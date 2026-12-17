@@ -79,6 +79,13 @@ class ElementPathsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "element faces"):
             path.conflicts(s, np.eye(4), s.points)
 
+    def test_reused_path_index_rejects_changed_mask(self):
+        s = screen([face(0)], [(0, 0, 10)])
+        paths = ElementPaths(s)
+        s.air = screen([face(0)], [(1, 0, 10)]).air
+        with self.assertRaisesRegex(ValueError, "masks changed"):
+            paths.conflicts(s, np.eye(4), s.points)
+
     def test_against_convex_feasibility_and_subdivision(self):
         rng = np.random.default_rng(704)
         faces = rng.normal(size=(5, 4, 3))

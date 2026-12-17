@@ -3,14 +3,13 @@
 The cheap passes rank candidates only. Winners must pass the very same
 distribution, full Wheel, housing and individual path checks as manual Save.
 """
-from copy import copy
 from dataclasses import dataclass
 
 import numpy as np
 from scipy.ndimage import map_coordinates
 
 from OpenLIFULib.placement_region import Fill, NoCoverage, contact_pose
-from OpenLIFULib.reference_fit import _limits, _margins, _path_screen, _touches
+from OpenLIFULib.reference_fit import _limits, _margins, _touches
 from OpenLIFULib.steering_geometry import rigid_pose
 
 
@@ -140,16 +139,18 @@ class _Survey:
     def screen_best(self, ranked, count, separation, degrees=20.):
         # Also test the orbital shadow and full aperture, which are not
         # represented by the fast point probes. Spread work across sites.
-        trial = copy(self.screen)
-        trial.points = self.points[:24]
+        points = self.points[:24]
         screened = []
         for i, (score, pose) in enumerate(_distinct(ranked, count*8, separation, degrees)):
             yield f"Checking housing and sample paths · pose {i+1}"
             if self.housing.overlaps(pose):
                 continue
-            xyz = (trial.points-pose[:3, 3]) @ pose[:3, :3]
+            xyz = (points-pose[:3, 3]) @ pose[:3, :3]
             good = _margins(xyz, self.limits, self.native, self.screen.radius) > 1e-6
-            passed = sum(not _path_screen(trial, [j]).conflicts(pose).any() for j in np.flatnonzero(good))
+            passed = 0
+            if good.any():
+                hits = self.housing.paths.conflicts(self.screen, pose, points[good])
+                passed = int((~hits.any(axis=(1, 2))).sum())
             screened.append(((passed, *score), pose))
             if len(screened) == count:
                 break
