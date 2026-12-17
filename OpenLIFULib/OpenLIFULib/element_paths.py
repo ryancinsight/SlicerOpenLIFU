@@ -75,6 +75,19 @@ def _test(faces, foci, cells, groups, indices, hits):
         return
     cells, groups = cells[ids], groups[ids]
     count = len(faces)*len(foci)*len(cells)
+    if count > _BATCH:
+        # A conflict is existential per command and label. A hit in one
+        # branch settles that pair only. Never infer clearance from a sample.
+        found = hits[indices]
+        if found.any():
+            present = np.bincount(groups, minlength=hits.shape[1]) > 0
+            pending = (~found & present).any(axis=1)
+            if not pending.any():
+                return
+            indices, foci = indices[pending], foci[pending]
+            needed = ~found[pending].all(axis=0)[groups]
+            cells, groups = cells[needed], groups[needed]
+            count = len(faces)*len(foci)*len(cells)
     if count > _BATCH and (len(faces) > 1 or len(foci) > 1):
         centres = faces.mean(1)
         split_faces = len(faces) > 1 and (
