@@ -10,6 +10,7 @@ from scipy.ndimage import maximum_filter, minimum_filter
 from scipy.spatial import cKDTree
 import trimesh
 
+from OpenLIFULib.element_paths import ElementPaths
 from OpenLIFULib.steering_geometry import rigid_pose
 
 
@@ -146,6 +147,15 @@ class HousingGeometry:
         if self.radius > 3.:
             raise ValueError("Unsupported exclusion voxel size.")
         self.shadow = _OrbitShadow(screen.orbits)
+        self.paths = ElementPaths(screen)
+        # Check the orbital silhouette of the actual element faces too.
+        # Do not bridge the space between separated aperture panels.
+        self.aperture = np.asarray(screen.aperture, dtype=float).copy()
+        if (self.aperture.ndim != 2 or self.aperture.shape[1] != 3 or not len(self.aperture)
+                or len(self.aperture) % 4 or not np.isfinite(self.aperture).all()):
+            raise ValueError("Expected four corners for each active element.")
+        indices = np.arange(len(self.aperture)).reshape(-1, 4)
+        self.triangles = indices[:, [[0, 1, 2], [0, 2, 3]]].reshape(-1, 3)
         self.offset, self.low, self.high = _columns(self.vertices, self.faces)
         self.cells = cKDTree(np.vstack([_centres(screen.shapes), _centres(screen.air)]))
         self.search_radius = np.linalg.norm(np.abs(self.vertices).max(0)) + self.radius + _EPS
@@ -167,4 +177,5 @@ class HousingGeometry:
         hi = maximum_filter(self.high, width)[index]
         if np.any((z >= lo-half[2]) & (z <= hi+half[2])):
             return True
-        return self.shadow.overlaps(self.vertices, self.faces, r, origin)
+        return (self.shadow.overlaps(self.aperture, self.triangles, r, origin)
+                or self.shadow.overlaps(self.vertices, self.faces, r, origin))

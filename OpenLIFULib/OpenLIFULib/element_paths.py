@@ -104,6 +104,7 @@ class ElementPaths:
         if not all(masks) or any(m.labels.shape != screen.air.labels.shape
                                  or not np.array_equal(m.affine, screen.air.affine) for m in masks):
             raise ValueError("Need all registered no-pass masks on one grid.")
+        self.keys = tuple(mask.key for mask in masks)
         self.inverse = np.linalg.inv(screen.air.affine)
         # Expand existing occupied runs, never the full image or a label box.
         cells = []
@@ -120,6 +121,8 @@ class ElementPaths:
 
     def conflicts(self, screen, pose, points):
         """Return [target, command, mask]. No element is silently disabled."""
+        if self.keys != (screen.shapes.key, screen.air.key, screen.orbits.key):
+            raise ValueError("No-pass masks changed. Rebuild the geometry.")
         pose = rigid_pose(pose)
         faces = np.asarray(screen.aperture, dtype=float).reshape(-1, 4, 3)
         if (not len(faces) or not np.isfinite(faces).all()

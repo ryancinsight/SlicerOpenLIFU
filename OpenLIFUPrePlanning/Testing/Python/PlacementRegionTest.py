@@ -6,6 +6,7 @@ import numpy as np
 import vtk
 
 from OpenLIFULib.ear_screen import AirVoxels, EarVoxels, EarScreen, OrbitalVoxels
+from OpenLIFULib.element_paths import ElementPaths
 from OpenLIFULib.placement_region import contact_pose, PlacementRegion, Surface
 from OpenLIFULib.steering_geometry import Envelope
 
@@ -26,21 +27,25 @@ class PlacementRegionTest(unittest.TestCase):
         labels.fill(0)
         labels[37:43, 37:43, 49:52] = 1
         air = AirVoxels(labels, affine)
-        self.screen = EarScreen(ears, [[-2, -2, -3], [2, 2, 0]], [[-1, -1, 0], [1, 1, 0]],
-                                [[0., 0., 40.]], 1., air=air, orbits=orbits)
+        face = [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]]
+        self.screen = EarScreen(ears, [[-2, -2, -3], [2, 2, 0]], face,
+                                [[0., 0., 40.]], 1., air=air, orbits=orbits, spokes=4)
 
     def test_review_distinguishes_individual_paths_from_combined_bounds(self):
         from OpenLIFULib.placement_region import placement_report
-        housing = Obj(overlaps=lambda p: False)
+        housing = Obj(overlaps=lambda p: False, paths=ElementPaths(self.screen))
         self.screen.points = np.array([[-14., 0., 40.], [14., 0., 40.]])
         text = placement_report(self.screen, housing, np.eye(4))
-        self.assertIn("2/2 unflagged", text)
-        self.assertIn("Bounding box and combined paths · Possible overlap", text)
+        self.assertIn("2/2 targets unflagged", text)
+        self.assertIn("10/10 foci across 1 element", text)
+        self.assertTrue(self.screen.conflicts(np.eye(4)).any())
+        self.assertNotIn("Possible overlap", text)
+        self.assertNotIn("combined", text)
         self.screen.points[0, 0] = 0.
         housing.overlaps = lambda p: True
         text = placement_report(self.screen, housing, np.eye(4))
         self.assertIn("cover · possible overlap", text)
-        self.assertIn("1/2 unflagged", text)
+        self.assertIn("1/2 targets unflagged", text)
         self.assertIn("CT air 1", text)
         self.screen.air = None
         with self.assertRaisesRegex(ValueError, "Missing"):
@@ -77,7 +82,7 @@ class PlacementRegionTest(unittest.TestCase):
         self.assertTrue(0 < inside.sum() < len(inside))
         rotated = contact_pose([0, 0, 0], [1, 0, 0], [0, 0, 1], 0, pose)
         self.assertFalse(region.inside(rotated, limits, self.options, 1.).any())
-        housing = Obj(overlaps=lambda _: False)
+        housing = Obj(overlaps=lambda _: False, paths=ElementPaths(self.screen))
         fill = region.distribute(pose, limits, self.options, self.screen, housing, [8]*3, 50)
         self.assertGreater(fill.rejected, 0)
         self.assertLessEqual(fill.covered, fill.inside)

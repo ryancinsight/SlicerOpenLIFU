@@ -27,7 +27,8 @@ class PlacementSearchTest(unittest.TestCase):
         mask = Obj(labels=labels, affine=grid)
         self.screen = Obj(air=mask, orbits=mask, shapes=mask, radius=1.,
                           aperture=np.array([[-1., 0., 0.], [1., 0., 0.]]))
-        self.solid = Obj(vertices=np.array([[0., 0., 0.]]), overlaps=lambda p: False)
+        paths = Obj(conflicts=lambda screen, pose, points: np.zeros((len(points), 5, 5), bool))
+        self.solid = Obj(vertices=np.array([[0., 0., 0.]]), overlaps=lambda p: False, paths=paths)
         self.limits = Obj(native=((-50., 50.),)*3, threshold=.8,
                           wheel_min=lambda xyz, radius: np.ones(xyz.shape[:-1]))
         self.options = Obj(steering_limits=self.limits.native, units="mm", transducer_steering_center_distance=0.)
@@ -39,8 +40,7 @@ class PlacementSearchTest(unittest.TestCase):
     def run_search(self, current=None):
         job = search.optimize(self.surface, self.region, self.screen, self.solid, np.eye(4), self.limits,
                               self.options, [8.]*3, 60., current)
-        with patch.object(search, "_sites", return_value=[np.eye(4)]), patch.object(
-                search, "_path_screen", return_value=Obj(conflicts=lambda pose: np.zeros((5, 2), bool))):
+        with patch.object(search, "_sites", return_value=[np.eye(4)]):
             return finish(job)
 
     def test_fibonacci_sites_and_roll(self):

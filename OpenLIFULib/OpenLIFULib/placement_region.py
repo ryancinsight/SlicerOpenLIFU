@@ -1,12 +1,12 @@
 """Placement-first phantom geometry on an unmodified registered overlay."""
 from dataclasses import dataclass
-from copy import copy
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from OpenLIFULib.overlay_sampling import _validate_grid, ellipsoid_fill
-from OpenLIFULib.reference_fit import _limits, _margins, _path_screen
+from OpenLIFULib.element_paths import REGIONS
+from OpenLIFULib.reference_fit import _limits, _margins
 from OpenLIFULib.steering_geometry import array_points, rigid_pose
 
 
@@ -82,16 +82,18 @@ def placement_report(screen, housing, pose):
         raise ValueError("Missing registered no-pass masks.")
     pose = rigid_pose(pose)
     blocked = housing.overlaps(pose)
-    hits = np.stack([_path_screen(screen, [i]).conflicts(pose) for i in range(len(screen.points))])
+    hits = housing.paths.conflicts(screen, pose, screen.points)
     clear = ~hits.any(axis=(1, 2))
-    labels = ("left ear", "right ear", "CT air", "left orbit", "right orbit")
-    details = [f"{label} {count}" for label, count in zip(labels, hits.any(axis=2).sum(0)) if count]
+    details = [f"{label} {count}" for label, count in zip(REGIONS, hits.any(axis=1).sum(0)) if count]
+    commands = hits.shape[0] * hits.shape[1]
+    passed = commands - hits.any(axis=2).sum()
     body = "possible overlap" if blocked else "no overlap flagged"
-    report = (f"Closed housing and orbital cover · {body}. "
-              f"Individual aperture and Wheel paths · {clear.sum()}/{len(clear)} unflagged.")
+    report = (f"Closed housing mesh and orbital cover · {body}.\n"
+              f"Individual paths · {clear.sum()}/{len(clear)} targets unflagged · "
+              f"{passed}/{commands} foci across {len(screen.aperture)//4} element faces.")
     if details:
-        report += " Possible overlaps · " + ", ".join(details) + "."
-    return report + "\nBounding box and combined paths · " + screen.describe(pose)
+        report += " Flagged targets · " + ", ".join(details) + "."
+    return report
 
 
 class NoCoverage(ValueError):
@@ -132,13 +134,13 @@ class PlacementRegion:
         ijk = np.rint((candidates-grid[:3, 3]) @ np.linalg.inv(grid[:3, :3]).T).astype(int)
         if not (((ijk >= 0) & (ijk < mask.shape[::-1])).all() and mask[tuple(ijk.T[::-1])].all()):
             raise ValueError("A proposed centre left the selected segmentation.")
-        trial = copy(screen)
-        trial.points = candidates
-        ids = [i for i in np.flatnonzero(eligible) if not _path_screen(trial, [i]).conflicts(pose).any()]
-        if not ids:
+        points = candidates[eligible]
+        if len(points):
+            hits = housing.paths.conflicts(screen, pose, points)
+            points = points[~hits.any(axis=(1, 2))]
+        if not len(points):
             raise NoCoverage("No target passed the full aperture, path and steering checks.")
-        points = candidates[ids]
         radii = np.asarray(diameters) / 2
         distances = cKDTree(points / radii).query(self.points[inside] / radii)[0]
-        return Fill(points, len(candidates)-len(ids), len(self.points), int(inside.sum()),
+        return Fill(points, len(candidates)-len(points), len(self.points), int(inside.sum()),
                     int((distances <= 1 + 1e-10).sum()))
