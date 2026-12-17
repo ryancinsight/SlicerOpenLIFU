@@ -86,6 +86,17 @@ class ElementPathsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "masks changed"):
             paths.conflicts(s, np.eye(4), s.points)
 
+    def test_split_preserves_new_labels_and_commands_after_earlier_hits(self):
+        faces = np.stack([face(-8.), face(8.)])
+        foci = np.array([[0., 0., 20.], [0., 8., 20.], [0., -8., 20.]])
+        cells = np.array([[-4., 0., 10.], [4., 0., 10.], [4., 4., 10.],
+                          [-4., -4., 10.], [-5., -4., 10.], [0., 0., 10.]])
+        groups = np.array([0, 1, 2, 3, 3, 4])
+        hits = np.zeros((3, 5), bool)
+        with patch("OpenLIFULib.element_paths._BATCH", 2):
+            _test(faces, foci, cells, groups, np.arange(3), hits)
+        np.testing.assert_array_equal(hits, [[1, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0]])
+
     def test_against_convex_feasibility_and_subdivision(self):
         rng = np.random.default_rng(704)
         faces = rng.normal(size=(5, 4, 3))
