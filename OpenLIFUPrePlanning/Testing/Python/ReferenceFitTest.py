@@ -6,7 +6,9 @@ import numpy as np
 import trimesh
 
 from OpenLIFULib.ear_screen import AirVoxels, EarScreen, EarVoxels, OrbitalVoxels
-from OpenLIFULib.reference_fit import check_reference, find_reference
+from OpenLIFULib.ear_screen import NoPassingPose
+from OpenLIFULib.housing_geometry import HousingGeometry
+from OpenLIFULib.reference_fit import check_reference, filter_mesh_poses, find_reference
 from OpenLIFULib.steering_geometry import Envelope
 
 
@@ -49,6 +51,22 @@ class ReferenceFitTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(result)
 
+    def test_rejects_one_blocked_path_but_keeps_clear_targets_with_air_in_gap(self):
+        screen = self.screen
+        solid = HousingGeometry(screen, self.body.vertices, self.body.faces)
+        pose = np.eye(4)
+        with self.assertRaisesRegex(NoPassingPose, "individual paths"):
+            filter_mesh_poses(screen, solid, [pose])
+        screen.points = np.array([[0., 0., 40.], [20., 0., 40.]])
+        self.assertTrue(screen.conflicts(pose)[2, 1])
+        kept, _ = filter_mesh_poses(screen, solid, [pose, pose.copy()], 1)
+        self.assertEqual(len(kept), 1)
+        self.assertIs(kept[0], pose)
+        blocked = pose.copy()
+        blocked[:3, 3] = [10., 0., 40.]
+        with self.assertRaisesRegex(NoPassingPose, "1 excluded by housing"):
+            filter_mesh_poses(screen, solid, [blocked])
+
     def test_native_depth_limit_and_invalid_mesh(self):
         result = self.find()
         self.options.steering_limits[2] = [-5., 0.]
@@ -63,6 +81,15 @@ class ReferenceFitTest(unittest.TestCase):
     def test_spoke_or_housing_contact_is_not_accepted(self):
         result = self.find()
         self.screen.points[:] = [9.25, 0., 40.]
+        # At zero roll a spoke enters the air cell. A rotated Wheel can
+        # pass on either side of it, unlike the old sphere around its centre.
+        self.assertEqual(result.roll, 0)
+        with self.assertRaises(ValueError):
+            self.check(result)
+        rotated = self.find()
+        self.assertNotEqual(rotated.roll % 90, 0)
+        self.check(rotated)
+        self.screen.points[:] = [10., 0., 40.]
         with self.assertRaises(ValueError):
             self.find()
         self.screen.points[:] = [0., 0., 40.]

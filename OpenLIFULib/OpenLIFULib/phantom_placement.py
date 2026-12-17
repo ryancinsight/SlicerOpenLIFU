@@ -5,9 +5,10 @@ import numpy as np
 import slicer
 
 from OpenLIFULib.coordinate_system_utils import get_IJK2RAS
-from OpenLIFULib.ear_screen import NoPassingPose, registered_phantom, session_screen
+from OpenLIFULib.ear_screen import EarVoxels, NoPassingPose, registered_phantom, session_screen
+from OpenLIFULib.housing_geometry import HousingGeometry
 from OpenLIFULib.lazyimport import openlifu_lz, threadpoolctl_lz
-from OpenLIFULib.reference_fit import Reference, check_reference, find_reference
+from OpenLIFULib.reference_fit import Reference, check_reference, filter_mesh_poses, find_reference
 from OpenLIFULib.rejected_sites import Rejections, inspect_rejections
 from OpenLIFULib.skinseg import generate_skin_segmentation, get_skin_segmentation
 from OpenLIFULib.steering_geometry import Envelope, PatternBounds, array_points, rigid_pose
@@ -208,7 +209,9 @@ def single_fit_inputs(session, volume, target, transducer, protocol):
     for name, mask in (("CT air", screen.air), ("an orbit", screen.orbits), ("an ear", screen.shapes)):
         if mask and mask.membership(point).any():
             raise ValueError(f"{target.GetName()} is inside {name}. Check this target before fitting.")
-    key = (session.get_session_id(), volume.GetID(), volume.GetImageData().GetMTime(),
+    body = transducer.body_model_node
+    key = (body.GetID(), body.GetPolyData().GetMTime(),
+           session.get_session_id(), volume.GetID(), volume.GetImageData().GetMTime(),
            target.GetID(), target.GetName(), tuple(point[0]), screen.key,
            transducer.transducer.transducer.id, protocol.protocol.id, repr(protocol.protocol.virtual_fit_options),
            repr(protocol.protocol.focal_pattern),
@@ -216,10 +219,14 @@ def single_fit_inputs(session, volume, target, transducer, protocol):
     return key, screen
 
 
-def filter_single_fits(transforms, screen, limit):
+def filter_single_fits(transforms, screen, limit, wrapper=None):
     """Keep native ranking and original LPS transforms, after the RAS screen."""
     poses = [rigid_pose(LPS_TO_RAS @ transform) for transform in transforms]
-    kept, _ = screen.filter_poses(poses)
+    if isinstance(screen.shapes, EarVoxels) and screen.air:
+        solid = HousingGeometry(screen, *_body_mesh(wrapper))
+        kept, _ = filter_mesh_poses(screen, solid, poses, limit)
+    else:
+        kept, _ = screen.filter_poses(poses)
     accepted = {id(pose) for pose in kept}
     return [t for pose, t in zip(poses, transforms) if id(pose) in accepted][:limit]
 
@@ -245,8 +252,13 @@ def propose(session, points, limits):
             options=options, skin_mesh=skin.GetPolyData())
     poses = [rigid_pose(LPS_TO_RAS @ transform) for transform in candidates]
     pattern = getattr(session.get_protocol().protocol, "focal_pattern", None)
+    solid = None
     try:
-        eligible, report = screen.filter_poses(poses) if screen is not None else (poses, "")
+        if registered_phantom(session):
+            solid = HousingGeometry(screen, *_housing(session))
+            eligible, report = filter_mesh_poses(screen, solid, poses)
+        else:
+            eligible, report = screen.filter_poses(poses) if screen is not None else (poses, "")
     except NoPassingPose as exc:
         if poses and screen.shapes and screen.air and screen.orbits:
             from vtk.util.numpy_support import vtk_to_numpy
@@ -254,7 +266,7 @@ def propose(session, points, limits):
             try:
                 mesh = session.get_transducer().body_model_node.GetPolyData()
                 result = inspect_rejections(screen, poses, array.get_standoff_transform_in_units("mm"),
-                                            vtk_to_numpy(mesh.GetPoints().GetData()), limits)
+                                            vtk_to_numpy(mesh.GetPoints().GetData()), limits, solid)
                 exc.review = RejectionReview(points.copy(), limits, source_key(session, points), result,
                                              np.stack(poses))
             except (ValueError, RuntimeError, AttributeError, TypeError) as error:
@@ -265,10 +277,14 @@ def propose(session, points, limits):
 
 
 def _housing(session):
+    return _body_mesh(session.get_transducer())
+
+
+def _body_mesh(wrapper):
     import vtk
     from vtk.util.numpy_support import vtk_to_numpy
 
-    body = session.get_transducer().body_model_node
+    body = wrapper.body_model_node
     if body is None or body.GetScene() != slicer.mrmlScene or not body.GetPolyData():
         raise ValueError("Missing transducer housing.")
     triangulate = vtk.vtkTriangleFilter()
@@ -328,6 +344,8 @@ def append_fit(planning, session, proposal, nodes, limits):
             raise ValueError("Reference inputs changed. Run the search again.")
         with threadpoolctl_lz().threadpool_limits(limits=1):
             check_reference(screen, reference, *_housing(session), limits, session.get_protocol().protocol.virtual_fit_options)
+    elif registered_phantom(session):
+        filter_mesh_poses(screen, HousingGeometry(screen, *_housing(session)), [proposal.pose])
     elif screen is not None and screen.conflicts(proposal.pose).any():
         raise ValueError("Possible housing or path overlap with a no-pass region.")
     if any(n.GetParentTransformNode() for n in nodes):

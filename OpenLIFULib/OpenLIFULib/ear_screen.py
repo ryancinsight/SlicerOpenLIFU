@@ -321,6 +321,8 @@ def exclusions(session):
 
 def session_screen(session, points, *, wrapper=None, protocol=None):
     geometry = exclusions(session)
+    if registered_phantom(session) and not isinstance(geometry, EarVoxels):
+        raise ValueError("Segment both ears before fitting this registered pair.")
     if geometry is None:
         return None
     from openlifu import Point
