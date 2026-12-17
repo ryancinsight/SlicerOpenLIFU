@@ -46,7 +46,7 @@ def _first_hit(vertices, mask, pose, inverse):
     return None
 
 
-def _rolled_counts(poses, stand, screen, vertices, limits):
+def _rolled_counts(poses, stand, screen, vertices, limits, solid):
     """Rotate around the skin normal before the standoff. Never create a fit.
 
     Any subset of vertices can reject on direct contact. Every remaining
@@ -68,12 +68,13 @@ def _rolled_counts(poses, stand, screen, vertices, limits):
                 continue
             if _first_hit(vertices, screen.air, pose, air_inverse) is not None:
                 continue
-            if not screen.conflicts(pose)[:, 0].any():
+            blocked = solid.overlaps(pose) if solid is not None else screen.conflicts(pose)[:, 0].any()
+            if not blocked:
                 clear += 1
     return tried, clear
 
 
-def inspect_rejections(screen, poses, standoff, vertices, limits):
+def inspect_rejections(screen, poses, standoff, vertices, limits, solid=None):
     """Return contact points on the scalp, not array origins or ranked recommendations."""
     if not len(poses) or len(poses) > 10000 or len(poses) * len(screen.points) > 10_000_000:
         raise ValueError("Search exceeds the rejection review limit or has no samples.")
@@ -104,5 +105,5 @@ def inspect_rejections(screen, poses, standoff, vertices, limits):
     # Keep diagnostic work bounded for large custom searches and previews.
     rotations = ()
     if len(poses) <= 4096 and len(poses) * len(screen.points) <= 2_000_000:
-        rotations = _rolled_counts(poses, stand, screen, sample, limits)
+        rotations = _rolled_counts(poses, stand, screen, sample, limits, solid)
     return Rejections(sites.copy(), counts, hits, len(screen.points), blocked, rotations)

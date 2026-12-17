@@ -1217,7 +1217,7 @@ class OpenLIFUPrePlanningLogic(ScriptedLoadableModuleLogic):
         if current != snapshot or fiducial_to_openlifu_point_id(target) != original_target_id:
             raise ValueError("Phantom fitting inputs changed. Run auto-fitting again.")
         if screen is not None:
-            vf_transforms = filter_single_fits(vf_transforms, screen, limit)
+            vf_transforms = filter_single_fits(vf_transforms, screen, limit, transducer)
 
         target_id = fiducial_to_openlifu_point_id(target)
         self.clear_virtual_fit_results(target = target) # TODO: This should only clear the previously computed automatic ones

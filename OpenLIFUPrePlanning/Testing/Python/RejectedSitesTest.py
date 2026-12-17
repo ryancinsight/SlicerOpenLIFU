@@ -64,6 +64,12 @@ class RejectedSitesTest(unittest.TestCase):
             np.testing.assert_allclose((pose @ np.linalg.inv(self.stand))[:3, 3], 0., atol=1e-7)
         self.assertFalse(hasattr(result, "pose"))
 
+    def test_registered_diagnostic_uses_mesh_instead_of_combined_bounds(self):
+        solid = SimpleNamespace(overlaps=lambda pose: False)
+        result = inspect_rejections(self.screen, self.poses, self.stand, [[-3, 0, 0]], Envelope(), solid)
+        self.assertEqual(result.roll_counts, (7, 7))
+        self.assertFalse(self.rolled)
+
     def test_invalid_geometry(self):
         for bad in ([], [[np.nan, 0, 0]], [0, 0, 0]):
             with self.assertRaises(ValueError):

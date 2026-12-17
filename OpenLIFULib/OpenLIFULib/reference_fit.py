@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from OpenLIFULib.ear_screen import EarScreen
+from OpenLIFULib.ear_screen import NoPassingPose
 from OpenLIFULib.housing_geometry import HousingGeometry
 from OpenLIFULib.steering_geometry import array_points, rigid_pose
 
@@ -64,14 +64,29 @@ def _touches(vertices, pose, inverse, excluded):
     return bool(excluded[tuple(g[valid].T)].any())
 
 
-def _path_screen(screen, indices):
-    # The closed body is tested separately. Keep the complete aperture
-    # enclosure as well as the full path envelope, including spoke radius.
-    bounds = np.stack([screen.aperture.min(0), screen.aperture.max(0)])
-    bounds[0] -= 1e-6
-    bounds[1] += 1e-6
-    return EarScreen(screen.shapes, bounds, screen.aperture, screen.points[indices],
-                     screen.radius, air=screen.air, orbits=screen.orbits)
+def filter_mesh_poses(screen, solid, poses, limit=None):
+    """Keep native rank order. Require every command of every requested target."""
+    kept = []
+    bodies = paths = 0
+    sample = solid.vertices[::max(1, len(solid.vertices)//1500)]
+    inverse = np.linalg.inv(screen.air.affine)
+    for pose in poses:
+        # A vertex in a labelled voxel proves contact. A missed sample proves nothing.
+        if (_touches(sample, pose, inverse, screen.shapes.labels)
+                or _touches(sample, pose, inverse, screen.air.labels)
+                or solid.overlaps(pose)):
+            bodies += 1
+        elif solid.paths.conflicts(screen, pose, screen.points).any():
+            paths += 1
+        else:
+            kept.append(pose)
+            if limit is not None and len(kept) == limit:
+                break
+    report = (f"Segmented no-pass checks · {len(kept)} retained · "
+              f"{bodies} excluded by housing or orbital cover · {paths} by individual paths.")
+    if not kept:
+        raise NoPassingPose(report + " No sampled pose passes all checks.")
+    return kept, report
 
 
 def find_reference(screen, poses, stand, vertices, faces, limits, options):
@@ -105,7 +120,9 @@ def find_reference(screen, poses, stand, vertices, faces, limits, options):
         margins = _margins(array_points(screen.points, pose), limits, native, screen.radius)
         ids = np.flatnonzero(margins > 1e-6)
         # Do not join paths through space between unrelated targets.
-        clear = np.array([i for i in ids if not _path_screen(screen, [i]).conflicts(pose).any()], dtype=int)
+        if not len(ids):
+            continue
+        clear = ids[~solid.paths.conflicts(screen, pose, screen.points[ids]).any(axis=(1, 2))]
         if len(clear) and (best is None or len(clear) > len(best.indices)):
             anchor = clear[np.argmax(margins[clear])]
             best = Reference(pose.copy(), clear, int(anchor), roll, checked, False)
@@ -122,7 +139,7 @@ def check_reference(screen, reference, vertices, faces, limits, options):
         raise ValueError("Invalid phantom reference.")
     pose = rigid_pose(reference.pose)
     xyz = array_points(screen.points[[index]], pose)
+    solid = HousingGeometry(screen, vertices, faces)
     if (_margins(xyz, limits, _limits(options), screen.radius)[0] <= 1e-6
-            or _path_screen(screen, [index]).conflicts(pose).any()
-            or HousingGeometry(screen, vertices, faces).overlaps(pose)):
+            or solid.overlaps(pose) or solid.paths.conflicts(screen, pose, screen.points[[index]]).any()):
         raise ValueError("The reference no longer passes the steering, housing or path checks.")

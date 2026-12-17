@@ -586,7 +586,7 @@ class PhantomCoverage:
                 lines.append("Draft ear boxes")
                 counts = [int(np.count_nonzero(((points >= low) & (points <= high)).all(axis=1)))
                           for low, high in screen.boxes]
-            lines.append("Housing and straight-path bounds only. Acoustic exposure is unknown.")
+            lines.append("Housing and straight-path geometry only. Acoustic exposure is unknown.")
             lines.append(f"Centres in ear {kind} · left {counts[0]}, right {counts[1]}")
             if screen.air:
                 air, in_air = blocked_centres(screen.air, points, nodes, ("air",))
@@ -603,7 +603,9 @@ class PhantomCoverage:
                 if transform.GetAttribute("matching_transform"):
                     self.watch(transform, transform.TransformModifiedEvent, vtk.vtkCommand.ModifiedEvent)
                     current = world_pose(transform, wrapper.transducer.transducer)
-                    lines.append("Current array · " + screen.describe(current))
+                    detail = (self.placement_check(session, screen, current, "Current")
+                              if screen.shapes and screen.air else screen.describe(current))
+                    lines.append("Current array · " + detail)
             if self.proposal:
                 lines.append(self.proposal.ear_report)
         if self.proposal:
@@ -642,8 +644,7 @@ class PhantomCoverage:
             if key == "Planned" and planned_reference:
                 lines.append(planned_reference.ear_report)
             elif screen is not None and not (key == "Proposal" and reference):
-                if (PLACEMENT in session.session.session.attrs and self.mode != "preview"
-                        and key in ("Planned", "Localized")):
+                if screen.shapes and screen.air:
                     lines.append(self.placement_check(session, screen, pose, key))
                 else:
                     lines.append(screen.describe(pose))
